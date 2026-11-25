@@ -2953,6 +2953,16 @@ async function renderPages() {
   // headings, each one thing (a read area, a switch of the game's pages, or a setting such as the phone's)
   const switches = (script.groups || []).filter((g) => CONTENT_TEXT[g.id] && CONTENT_GROUPS[g.group]);
   const covered = new Set(switches.flatMap((g) => g.pages));
+  // (a switch another one replaces while that one is on, "Brief text only" for the pause menu: shown off, and
+  // not to be turned on, until the other is off — its own setting kept for then. The pause menu's parts come
+  // from its old switch (`inherits`), so they're replaced with it)
+  const replacing = new Set(script.options.filter((opt) => opt.replaces && isOn(opt)).map((opt) => opt.replaces));
+  const isReplaced = (id, depth = 0) => {
+    if (replacing.has(id)) return true;
+    const opt = script.options.find((x) => x.id === id);
+    return !!(opt && opt.inherits && opt.inherits !== id && depth < 4 && isReplaced(opt.inherits, depth + 1));
+  };
+  const switchReplaced = (g) => !g.setting && !g.areas.length && g.pages.length > 0 && g.pages.every((id) => isReplaced(id));
   const pageOn = (id) => { const opt = script.options.find((x) => x.id === id); return opt ? isOn(opt) : false; };
   const areaOn = (id) => cfg.areas.some((a) => a.id === id && a.enabled);
   // (the message bubble: as the phone in settings from before its own switch)
@@ -2973,7 +2983,7 @@ async function renderPages() {
       ${headings.map((h) => `
       <div style="font-weight:600;margin-top:16px">${t(CONTENT_GROUPS[h])}</div>
       ${switches.filter((g) => g.group === h).map((g) => `
-      <label class="check" style="margin-top:8px"><input type="checkbox" data-switch="${AS.esc(g.id)}" data-keep ${switchOn(g) ? "checked" : ""}/> ${t(CONTENT_TEXT[g.id][0])}</label>
+      <label class="check" style="margin-top:8px"><input type="checkbox" data-switch="${AS.esc(g.id)}" data-keep ${switchReplaced(g) ? "disabled" : switchOn(g) ? "checked" : ""}/> ${t(CONTENT_TEXT[g.id][0])}</label>
       <p class="muted small" style="margin:2px 0 0">${t(CONTENT_TEXT[g.id][1])}</p>`).join("")}`).join("")}
       <button class="btn" id="pf-dialogue-only" data-keep style="margin-top:12px">${t("Dialogue only")}</button>
       <p class="muted small" style="margin:6px 0 0">${t("Turns off everything here except the dialogue and subtitles.")}</p>
@@ -2981,7 +2991,7 @@ async function renderPages() {
   // the switches the game's script declares (its pages come with layout updates), those above aside
   const declared = script.options.filter((opt) => !covered.has(opt.id)).map((opt) => `
     <div class="card">
-      <label class="check" style="font-weight:600"><input type="checkbox" data-more="${AS.esc(opt.id)}" ${isOn(opt) ? "checked" : ""}/> ${AS.esc(scriptText(opt.name) || opt.id)}</label>
+      <label class="check" style="font-weight:600"><input type="checkbox" data-more="${AS.esc(opt.id)}" ${isReplaced(opt.id) ? "disabled" : isOn(opt) ? "checked" : ""}/> ${AS.esc(scriptText(opt.name) || opt.id)}</label>
       ${scriptText(opt.about) ? `<p class="muted small" style="margin:6px 0 0">${AS.esc(scriptText(opt.about))}</p>` : ""}
     </div>`).join("");
   f.innerHTML = content + declared + `
@@ -2989,7 +2999,13 @@ async function renderPages() {
       <div class="field"><label>${t("Title font")}</label><select id="pf-title">${fontOptions(o.title_font)}</select></div>
       <div class="field" style="margin-top:10px"><label>${t("Reason and button font")}</label><select id="pf-text">${fontOptions(o.text_font)}</select></div>
     </div>`;
-  f.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("change", () => { o.more[el.dataset.more] = el.checked; setShown("page", el.dataset.more, el.checked); save(); }));
+  f.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("change", () => {
+    o.more[el.dataset.more] = el.checked;
+    setShown("page", el.dataset.more, el.checked);
+    save();
+    // (a switch that replaces another: that one's box drawn again, off or back as it was)
+    if (script.options.some((opt) => opt.id === el.dataset.more && opt.replaces)) renderPages();
+  }));
   f.querySelectorAll("[data-switch]").forEach((el) => el.addEventListener("change", () => {
     setSwitch(switches.find((g) => g.id === el.dataset.switch), el.checked);
     renderAreas();
