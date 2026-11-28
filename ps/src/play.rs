@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::decode::{Decoded, OpenH264, VideoDecoder};
 use crate::{Error, Event, Handler, Pad, Session, Video, buttons};
 
 /// One decoded picture, 4:2:0: a full-size luma plane and quarter-size chroma planes, each with
@@ -75,7 +76,25 @@ pub struct Stats {
     pub frames: AtomicU64,
     pub bad_frames: AtomicU64,
     pub controllers: AtomicU64,
+    /// pictures lost on the way, as chiaki counted them
+    pub lost: AtomicU64,
 }
+
+/// How the picture is decoded and recovered (Streaming). The default is the player as it always was.
+#[derive(Default)]
+pub struct Options {
+    /// the decoder (None: OpenH264 on the CPU)
+    pub decoder: Option<Box<dyn VideoDecoder>>,
+    /// is a picture wanted now (None: always)? Asked before a decoded picture is copied out.
+    pub wanted: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// after lost frames or a picture the decoder couldn't read, a key frame is asked for at once
+    pub fast_recovery: bool,
+}
+
+/// The session as the stream's threads may ask it for a key frame (it outlives their callbacks:
+/// chiaki's threads end before the session is freed).
+struct Idr(*mut std::ffi::c_void);
+unsafe impl Send for Idr {}
 
 /// A stream from the PS5 with its sound and controllers, while it lives.
 pub struct Player {
@@ -94,7 +113,10 @@ enum ToSdl {
 
 struct Inner {
     screen: Arc<dyn Screen>,
-    decoder: Mutex<Option<openh264::decoder::Decoder>>,
+    decoder: Mutex<Option<Box<dyn VideoDecoder>>>,
+    wanted: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    fast_recovery: bool,
+    idr: Mutex<(Option<Idr>, Option<Instant>)>,
     opus: Mutex<Option<(opus::Decoder, u32)>>,
     to_sdl: Mutex<Sender<ToSdl>>,
     stats: Arc<Stats>,
@@ -108,33 +130,33 @@ impl Handler for Inner {
         self.screen.event(&e);
     }
 
-    fn video(&self, frame: &[u8], _frames_lost: i32) -> bool {
-        use openh264::formats::YUVSource;
+    fn video(&self, frame: &[u8], frames_lost: i32) -> bool {
+        if frames_lost > 0 {
+            self.stats.lost.fetch_add(frames_lost as u64, Ordering::Relaxed);
+            self.key_frame_now();
+        }
+        let want = self.wanted.as_ref().is_none_or(|w| w());
         let mut d = self.decoder.lock().unwrap();
         let Some(dec) = d.as_mut() else { return true };
-        match dec.decode(frame) {
-            Ok(Some(yuv)) => {
-                let (w, h) = yuv.dimensions();
-                let (ys, us, _) = yuv.strides();
-                let f = I420 {
-                    w: w as u32,
-                    h: h as u32,
-                    y: yuv.y()[..ys * h].to_vec(),
-                    u: yuv.u()[..us * h.div_ceil(2)].to_vec(),
-                    v: yuv.v()[..us * h.div_ceil(2)].to_vec(),
-                    y_stride: ys,
-                    uv_stride: us,
-                };
+        match dec.decode(frame, want) {
+            Ok(Decoded::Picture(f)) => {
                 drop(d);
                 self.stats.frames.fetch_add(1, Ordering::Relaxed);
                 self.screen.frame(f);
                 true
             }
+            // (a picture nobody needed now: decoded, not copied out)
+            Ok(Decoded::Skipped { .. }) => {
+                self.stats.frames.fetch_add(1, Ordering::Relaxed);
+                true
+            }
             // (no picture yet: the decoder waits for more)
-            Ok(None) => true,
+            Ok(Decoded::Nothing) => true,
             Err(e) => {
+                drop(d);
                 self.stats.bad_frames.fetch_add(1, Ordering::Relaxed);
                 self.screen.log(2, &format!("video: {e}"));
+                self.key_frame_now();
                 false
             }
         }
@@ -168,21 +190,52 @@ impl Handler for Inner {
     }
 }
 
+impl Inner {
+    /// With fast recovery: a key frame asked for at once (at most every 200 ms, so a burst of
+    /// losses asks once), instead of waiting for chiaki's own recovery.
+    fn key_frame_now(&self) {
+        if !self.fast_recovery {
+            return;
+        }
+        let mut idr = self.idr.lock().unwrap();
+        if idr.1.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+            return;
+        }
+        if let Some(Idr(p)) = idr.0 {
+            idr.1 = Some(Instant::now());
+            unsafe { crate::ffi::vit_session_request_idr(p) };
+        }
+    }
+}
+
 impl Player {
     /// Connects to the registered PS5 at `host` and plays: picture to `screen`, sound to the
     /// speakers (as `sound` says, while it plays), controllers to the PS5.
     pub fn start(host: &str, regist_key: &[u8; 16], rp_key: &[u8; 16], video: Video, sound: Arc<Sound>, screen: Arc<dyn Screen>) -> Result<Self, Error> {
-        let decoder = openh264::decoder::Decoder::new().map_err(|e| Error(format!("video decoder: {e}")))?;
+        Self::start_with(host, regist_key, rp_key, video, sound, screen, Options::default())
+    }
+
+    /// [`Player::start`] with the decoder and recovery the player chose ([`Options`]).
+    pub fn start_with(host: &str, regist_key: &[u8; 16], rp_key: &[u8; 16], video: Video, sound: Arc<Sound>, screen: Arc<dyn Screen>, options: Options) -> Result<Self, Error> {
+        let decoder = match options.decoder {
+            Some(d) => d,
+            None => Box::new(OpenH264::new().map_err(Error)?),
+        };
         let (tx, rx) = channel();
         let stats = Arc::new(Stats::default());
         let inner = Arc::new(Inner {
             screen: screen.clone(),
             decoder: Mutex::new(Some(decoder)),
+            wanted: options.wanted,
+            fast_recovery: options.fast_recovery,
+            idr: Mutex::new((None, None)),
             opus: Mutex::new(None),
             to_sdl: Mutex::new(tx),
             stats: stats.clone(),
         });
-        let session = Arc::new(Mutex::new(Some(Session::start(host, regist_key, rp_key, video, inner)?)));
+        let s = Session::start(host, regist_key, rp_key, video, inner.clone())?;
+        inner.idr.lock().unwrap().0 = Some(Idr(s.ptr));
+        let session = Arc::new(Mutex::new(Some(s)));
         let stop = Arc::new(AtomicBool::new(false));
         let sdl = {
             let (session, stop, screen, stats) = (session.clone(), stop.clone(), screen.clone(), stats.clone());

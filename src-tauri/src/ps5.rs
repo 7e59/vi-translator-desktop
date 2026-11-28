@@ -18,7 +18,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use vi_translator_ps as ps;
 use vi_translator_psn as psn;
 
-use crate::capture::{Shared, YuvColor, YuvFrame};
+use crate::capture::{Shared, YuvColor};
+use crate::stream::{Out, Ticker};
+use vi_translator_core::stream::StreamMeter;
 
 /// The source value for the PS5.
 pub const PREFIX: &str = "ps5:";
@@ -38,7 +40,8 @@ pub struct Saved {
     pub account_name: String,
     #[serde(default)]
     pub console: Option<Console>,
-    /// the stream's height: 1080 or 720 (0: 1080)
+    /// the stream's height before it was a setting of config.json's (`ps5_resolution`): 1080
+    /// or 720 (0: 1080). Read once, when it moves there (main.rs).
     #[serde(default)]
     pub resolution: u32,
     /// the PS5's sound on this computer: off, and its volume (0–100; none: 100)
@@ -110,7 +113,6 @@ pub fn status() -> serde_json::Value {
         "signed_in": !s.account_id.is_empty(),
         "account": s.account_name,
         "account_id": s.account_id,
-        "resolution": if s.resolution == 720 { 720 } else { 1080 },
         "sound": !s.sound_off,
         "volume": s.volume.unwrap_or(100),
         "console": s.console.as_ref().map(|c| serde_json::json!({ "name": c.nickname, "host": c.host })),
@@ -212,13 +214,6 @@ pub fn set_account_id(id: &str) -> Result<(), String> {
     s.account_name.clear();
     save(&s);
     Ok(())
-}
-
-pub fn set_resolution(r: u32) {
-    let mut s = saved();
-    s.resolution = if r == 720 { 720 } else { 1080 };
-    save(&s);
-    g().restart.store(true, Ordering::Relaxed);
 }
 
 /// The PS5's sound on this computer: on or off, and its volume (0–100); heard at once.
@@ -361,11 +356,10 @@ impl Ps5Capture {
 }
 
 /// The picture into the app: every frame as YUY2 for the preview (at the preview rate) and as RGBA
-/// for the reading (at the capture rate). The colour is BT.709 studio range once the PS5's own
-/// second studio range is stretched out (play::i420_to_yuy2).
+/// for the reading (at the capture rate, or the stream's own: stream.rs). The colour is BT.709
+/// studio range once the PS5's own second studio range is stretched out (play::i420_to_yuy2).
 struct ToShared {
-    shared: Arc<Shared>,
-    times: Mutex<(Instant, Instant)>,
+    out: Out,
     state: Mutex<Option<ps::Event>>,
 }
 
@@ -373,24 +367,7 @@ const COLOR: YuvColor = YuvColor { bt709: true, full_range: false };
 
 impl ps::play::Screen for ToShared {
     fn frame(&self, f: ps::play::I420) {
-        let (full, preview) = {
-            let t = self.times.lock().unwrap();
-            (self.shared.full_due(t.0), self.shared.preview_due(t.1))
-        };
-        if !full && !preview {
-            return;
-        }
-        let yuy2 = ps::play::i420_to_yuy2(&f, true);
-        let w = f.w & !1;
-        let mut t = self.times.lock().unwrap();
-        if full {
-            t.0 = Instant::now();
-            self.shared.put_full(w, f.h, crate::capture::yuy2_to_rgba(&yuy2, w, f.h, COLOR));
-        }
-        if preview {
-            t.1 = Instant::now();
-            self.shared.put_preview_yuv(YuvFrame { w, h: f.h, color: COLOR, data: yuy2 });
-        }
+        self.out.frame(f);
     }
 
     fn event(&self, e: &ps::Event) {
@@ -467,13 +444,24 @@ pub fn start(shared: Arc<Shared>) -> Ps5Capture {
             return;
         }
         set(format!("Connecting to {} …", c.nickname));
-        let screen = Arc::new(ToShared {
-            shared: shared.clone(),
-            times: Mutex::new((Instant::now() - Duration::from_secs(1), Instant::now() - Duration::from_secs(1))),
-            state: Mutex::new(None),
-        });
-        let video = if saved().resolution == 720 { ps::Video::p720(60) } else { ps::Video::p1080(60) };
-        let player = match ps::play::Player::start(&host, &rk, &rp, video, g().sound.clone(), screen.clone()) {
+        // the Streaming settings: the picture asked for, its decoder, where it's converted, recovery
+        let opts = shared.stream_opts.lock().unwrap().clone();
+        let meter = Arc::new(StreamMeter::new());
+        let (decoder, h265) = match crate::stream::decoder(&opts, true, meter.clone(), &|t| eprintln!("[ps5] {t}")) {
+            Ok(d) => d,
+            Err(e) => {
+                set(format!("PS5: {e}"));
+                std::thread::sleep(Duration::from_secs(3));
+                return;
+            }
+        };
+        let out = Out::new(shared.clone(), COLOR, true, opts.threaded, meter.clone());
+        let wanted = out.wanted();
+        let screen = Arc::new(ToShared { out, state: Mutex::new(None) });
+        let (width, height) = opts.size(false);
+        let video = ps::Video { width, height, fps: opts.fps, bitrate: opts.bitrate, h265 };
+        let options = ps::play::Options { decoder: Some(decoder), wanted, fast_recovery: opts.fast_recovery };
+        let player = match ps::play::Player::start_with(&host, &rk, &rp, video, g().sound.clone(), screen.clone(), options) {
             Ok(p) => p,
             Err(e) => {
                 set(format!("PS5: {e}"));
@@ -482,9 +470,15 @@ pub fn start(shared: Arc<Shared>) -> Ps5Capture {
             }
         };
         let mut last_status = Instant::now() - Duration::from_secs(5);
+        let mut ticker = Ticker::new();
         g().restart.store(false, Ordering::Relaxed);
         g().may_wake.store(true, Ordering::Relaxed);
         while !s2.load(Ordering::Relaxed) && !g().restart.swap(false, Ordering::Relaxed) {
+            // (a Streaming setting the stream starts with changed: started again with it)
+            if shared.stream_opts.lock().unwrap().restart_key(false) != opts.restart_key(false) {
+                break;
+            }
+            ticker.tick(&shared, &meter, player.stats.lost.load(Ordering::Relaxed));
             if let Some(pin) = g().pin.lock().unwrap().take() {
                 player.login_pin(&pin);
             }
@@ -510,6 +504,7 @@ pub fn start(shared: Arc<Shared>) -> Ps5Capture {
             std::thread::sleep(Duration::from_millis(50));
         }
         drop(player);
+        shared.stream_stats.lock().unwrap().clear();
     });
     Ps5Capture { stop, handle }
 }

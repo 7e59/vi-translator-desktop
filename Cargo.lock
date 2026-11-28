@@ -7563,6 +7563,7 @@ dependencies = [
  "openh264",
  "opus",
  "sdl2",
+ "windows",
 ]
 
 [[package]]

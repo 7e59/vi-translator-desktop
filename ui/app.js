@@ -567,8 +567,9 @@ function xboxConsoleStep(err) {
 function xboxChosen(s, err) {
   const name = s.console.name || "Xbox";
   const quality = el("select", { id: "xbox-quality" }, el("option", { value: "1080" }, "1080p"), el("option", { value: "720" }, "720p"));
-  quality.value = String(s.resolution || 1080);
-  quality.addEventListener("change", () => invoke("xbox_set_resolution", { resolution: +quality.value }));
+  // (Streaming's "Stream resolution (Xbox)" too; the stream starts again with it)
+  quality.value = String(cfg.xbox_resolution === 720 ? 720 : 1080);
+  quality.addEventListener("change", () => { cfg.xbox_resolution = +quality.value; save(false); renderStreaming(); });
   // the Xbox's sound on this PC: on or off, and its volume (heard at once)
   const on = el("input", { type: "checkbox", id: "xbox-sound" });
   on.checked = s.sound !== false;
@@ -839,8 +840,9 @@ function ps5Linked(s) {
   const name = s.console.name || "PS5";
   const note = el("p", { class: "small muted" });
   const quality = el("select", { id: "ps5-quality" }, el("option", { value: "1080" }, "1080p"), el("option", { value: "720" }, "720p"));
-  quality.value = String(s.resolution || 1080);
-  quality.addEventListener("change", () => invoke("ps5_set_resolution", { resolution: +quality.value }));
+  // (Streaming's "Stream resolution (PS5)" too; the stream starts again with it)
+  quality.value = String(cfg.ps5_resolution === 720 ? 720 : 1080);
+  quality.addEventListener("change", () => { cfg.ps5_resolution = +quality.value; save(false); renderStreaming(); });
   return el("div", {},
     el("div", { class: "ps5-step done" },
       el("div", { class: "ps5-head" }, el("span", { class: "ps5-badge" }, "✓"),
@@ -1844,6 +1846,37 @@ function renderTiming() {
   if (gameHas && cfg.timing_custom === true) renderTimingReset(form);
 }
 
+// Source → Streaming: Remote Play's stream (the PS5 and the Xbox in the app), drawn from the core's settings schema
+// (its "streaming" section: switches and choices, each with its note). The stream starts again by itself when a
+// setting it starts with changes (stream.rs).
+let STREAM_ITEMS = [];
+function renderStreaming() {
+  const form = $("stream-form");
+  if (!form) return;
+  form.innerHTML = "";
+  for (const it of STREAM_ITEMS) {
+    const f = document.createElement("div");
+    f.className = "field";
+    const help = it.help ? `<div class="muted small" style="margin:4px 0 0">${t(it.help)}</div>` : "";
+    if (it.kind === "check") {
+      f.innerHTML = `<label class="check" style="display:flex;color:var(--text);font-weight:600"><input type="checkbox" ${(cfg[it.key] ?? it.default) === true ? "checked" : ""}/> ${t(it.label)}</label>${help}`;
+      f.querySelector("input").addEventListener("change", (e) => { cfg[it.key] = e.target.checked; save(false); });
+    } else if (it.kind === "select") {
+      const cur = String(cfg[it.key] ?? it.default);
+      f.innerHTML = `<label>${t(it.label)}</label><select>${(it.options || []).map((o) => `<option value="${o.value}" ${String(o.value) === cur ? "selected" : ""}>${t(o.label)}</option>`).join("")}</select>${help}`;
+      f.querySelector("select").addEventListener("change", (e) => {
+        // (the numbers stay numbers in config.json)
+        cfg[it.key] = typeof it.default === "number" ? Number(e.target.value) : e.target.value;
+        save(false);
+        // (the PS5's and the Xbox's panels show their resolution too)
+        const panel = { ps5_resolution: "ps5-quality", xbox_resolution: "xbox-quality" }[it.key];
+        if (panel && $(panel)) $(panel).value = e.target.value;
+      });
+    } else continue;
+    form.appendChild(f);
+  }
+}
+
 // "Use the game's timing": back to the game profile's own (shown while the player's is in use).
 function renderTimingReset(form) {
   if (form.querySelector(".timing-reset")) return;
@@ -2430,6 +2463,10 @@ listen("frame", (e) => {
   $("source-status").textContent = f.status || "";
   $("ps-status").textContent = f.status || "";
   $("ps-status").className = `s ${f.live ? "ok" : "warn"}`;
+  // the Remote Play stream's numbers, while Streaming → Show stream statistics is on and a stream plays
+  const stats = $("stream-stats");
+  stats.textContent = f.stream_stats || "";
+  stats.hidden = !f.live || !f.stream_stats || !previewOn;
   if (f.live) {
     const changed = f.w !== frameSize.w || f.h !== frameSize.h;
     frameSize = { w: f.w, h: f.h };
@@ -2883,6 +2920,7 @@ function useSchema(sc) {
   BUNDLED_FONTS = sc.fonts.map((f) => ({ name: f.name, note: f.note }));
   STYLE_FIELDS = items("style").map((i) => [i.key, i.label, i.kind, i.min, i.max, i.step]);
   TIMING_ITEMS = items("timing");
+  STREAM_ITEMS = items("streaming");
   FPS_CORNERS = pairs(items("preview").find((i) => i.key === "fps_corner")?.options);
   SNAP_SERVICES = sc.snap_services;
   SNAP_READS = sc.snap_reads_picture;
@@ -2937,6 +2975,7 @@ const holds = (conds) => (conds || []).every((c) => c.in.some((v) => String(v) =
   renderPages();
   renderAreas();
   renderTiming();
+  renderStreaming();
   renderPreviewForm();
   renderMemory();
   renderDebug();

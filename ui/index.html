@@ -74,6 +74,7 @@
             <img id="frame" alt="" draggable="false" />
             <canvas id="frame-gl" hidden></canvas>
             <div id="fps" class="fps-badge" hidden></div>
+            <div id="stream-stats" class="stream-stats" hidden></div>
             <div id="screen-layer" class="layer" style="pointer-events: none; line-height: normal"></div>
             <div id="layer" class="layer"></div>
           </div>
@@ -208,6 +209,10 @@
 
           <h3 data-i18n>Timing</h3>
           <div class="form" id="timing-form"></div>
+
+          <!-- Remote Play's stream (PS5 and Xbox in the app): the core's settings schema, section "streaming" -->
+          <h3 data-i18n>Streaming</h3>
+          <div class="form" id="stream-form"></div>
         </div>
 
         <!-- where the translations are shown besides the PC: a TV, other devices, OBS -->

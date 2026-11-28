@@ -80,6 +80,12 @@ pub struct Shared {
     /// ms between full frames (for reading text) and between preview frames (0 = default)
     pub capture_ms: AtomicU64,
     pub preview_ms: AtomicU64,
+    /// ms between full frames made from a Remote Play stream (0 = `capture_ms`; Streaming)
+    pub stream_read_ms: AtomicU64,
+    /// the Streaming settings as they are now (the streams start with them and restart when one changes)
+    pub stream_opts: Mutex<crate::stream::StreamOpts>,
+    /// the stream's numbers for the line over the preview ("" = none: off, or no stream)
+    pub stream_stats: Mutex<String>,
 }
 
 impl std::ops::Deref for Shared {
@@ -303,6 +309,14 @@ impl Shared {
     pub fn full_due(&self, last: Instant) -> bool {
         last.elapsed() >= Duration::from_millis(self.capture_ms.load(Ordering::Relaxed).max(15))
     }
+    /// Time for the next full frame from a Remote Play stream: at its own reading rate if the player
+    /// set one (Streaming), else at the capture rate.
+    pub fn stream_full_due(&self, last: Instant) -> bool {
+        match self.stream_read_ms.load(Ordering::Relaxed) {
+            0 => self.full_due(last),
+            ms => last.elapsed() >= Duration::from_millis(ms.max(15)),
+        }
+    }
     /// Is anyone watching the preview: an open stream, or the window asked for a frame in the last 2 s?
     pub fn watching(&self) -> bool {
         self.preview_clients.load(Ordering::Relaxed) > 0
@@ -496,6 +510,8 @@ pub fn run_manager(shared: Arc<Shared>, cfg: Arc<Mutex<Config>>) {
             let c = cfg.lock().unwrap();
             shared.capture_ms.store(1000 / c.capture_fps.clamp(1, 60) as u64, Ordering::Relaxed);
             shared.preview_ms.store(1000 / c.preview_fps.clamp(1, 60) as u64, Ordering::Relaxed);
+            shared.stream_read_ms.store(if c.stream_read_fps == 0 { 0 } else { 1000 / c.stream_read_fps.clamp(1, 60) as u64 }, Ordering::Relaxed);
+            *shared.stream_opts.lock().unwrap() = crate::stream::StreamOpts::from(&c);
             PREVIEW_MAX.store(if c.picture_4k { PREVIEW_W_4K } else { PREVIEW_W }, Ordering::Relaxed);
             (c.window_title.clone(), c.obs_port, c.obs_password.clone(), c.source_crop, c.overlay_window.clone(), c.overlay_crop, c.picture_4k)
         };
