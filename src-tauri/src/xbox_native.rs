@@ -443,12 +443,35 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
         };
         let screen = Arc::new(ToShared { shared: shared.clone(), times: Mutex::new((Instant::now() - Duration::from_secs(1), Instant::now() - Duration::from_secs(1))) });
         let res = if saved().resolution == 720 { 720 } else { 1080 };
-        let player = xb::play::Player::start(account, &c.id, res, tz_minutes(), g().settings.clone(), screen);
+        let play = || xb::play::Player::start(account.clone(), &c.id, res, tz_minutes(), g().settings.clone(), screen.clone());
+        let mut player = Some(play());
+        // paused while the console shows Home (so the game keeps HDR and Atmos on the TV)
+        let home = HomeWatch::start(account.clone(), c.id.clone());
         let mut last = None;
         let mut last_line = Instant::now() - Duration::from_secs(5);
         while !s2.load(Ordering::Relaxed) && !g().restart.load(Ordering::Relaxed) {
-            let st = player.status();
-            let pads = player.stats.controllers.load(Ordering::Relaxed);
+            let Some(p) = &player else {
+                if home.take() == Some(xb::focus::Action::Resume) {
+                    player = Some(play());
+                    last = None;
+                    continue;
+                }
+                if last_line.elapsed() > Duration::from_secs(1) {
+                    set(format!("Paused while {} shows Home (so the game keeps HDR and Atmos)", c.name));
+                    last_line = Instant::now();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let st = p.status();
+            let pads = p.stats.controllers.load(Ordering::Relaxed);
+            // (this computer's controllers in the stream: the game is played here, never paused)
+            home.playing_here.store(pads > 0, Ordering::Relaxed);
+            if home.take() == Some(xb::focus::Action::Pause) && pads == 0 {
+                player = None;
+                last_line = Instant::now() - Duration::from_secs(5);
+                continue;
+            }
             if last.as_ref() != Some(&st) || last_line.elapsed() > Duration::from_secs(1) {
                 set(status_line(&st, &c.name, pads));
                 last_line = Instant::now();
@@ -474,6 +497,71 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
         drop(player);
     });
     XboxCapture { stop, handle }
+}
+
+/// Asks the console which app is in front while streaming (or paused), on its own thread: a game
+/// that starts or comes back from the Xbox's Home while Remote Play is connected plays without HDR
+/// and Dolby Atmos on the TV, so on Home the stream ends and it starts again a few seconds after a
+/// game is back (the core's `focus::HomeWatch` decides). Not while this computer's controllers are
+/// in the stream: then the game is played here, on the stream. Stops when dropped.
+struct HomeWatch {
+    /// the last decision not yet taken (0 none, 1 pause, 2 resume)
+    action: Arc<std::sync::atomic::AtomicU8>,
+    playing_here: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl HomeWatch {
+    fn start(account: Arc<xb::auth::Account>, console: String) -> HomeWatch {
+        let action = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let playing_here = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (a, here, st) = (action.clone(), playing_here.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            let mut w = xb::focus::HomeWatch::new();
+            let mut focus: Option<String> = None;
+            while !st.load(Ordering::Relaxed) {
+                if !here.load(Ordering::Relaxed) || w.paused() {
+                    let f = rt.block_on(account.focus(&console));
+                    if st.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(now) = &f {
+                        if *now != focus {
+                            focus = now.clone();
+                            eprintln!("[xbox] in front: {}", focus.as_deref().unwrap_or("?"));
+                        }
+                    }
+                    match w.on_check(f.as_ref().map(|f| f.as_deref()), Instant::now()) {
+                        xb::focus::Action::Pause => a.store(1, Ordering::Relaxed),
+                        xb::focus::Action::Resume => a.store(2, Ordering::Relaxed),
+                        xb::focus::Action::Keep => {}
+                    }
+                }
+                let until = Instant::now() + w.wait();
+                while Instant::now() < until && !st.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        });
+        HomeWatch { action, playing_here, stop }
+    }
+
+    /// The decision to act on now, if any.
+    fn take(&self) -> Option<xb::focus::Action> {
+        match self.action.swap(0, Ordering::Relaxed) {
+            1 => Some(xb::focus::Action::Pause),
+            2 => Some(xb::focus::Action::Resume),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for HomeWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
