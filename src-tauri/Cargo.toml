@@ -13,7 +13,7 @@ vi-translator-ps = { path = "../ps" }
 vi-translator-xbox = { path = "../core/xbox", features = ["desktop"] }
 # the PSN sign-in and the linked PS5's keys, shared with the phone apps
 vi-translator-psn = { path = "../core/psn" }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "rt"] }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp"] }
