@@ -87,8 +87,11 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cd src-tauri && npx @tauri-apps/cli@2 build --target universal-apple-darwin
 ```
 
-The reading and translating live in [`core/`](core/README.md) (`vi-translator-core`), shared with
-the phone apps through its UniFFI layer (`core/ffi`); `src-tauri` is the desktop app around it.
+The reading and translating live in the shared core, [vi-translator-client-core](https://github.com/vi-translator/vi-translator-client-core)
+(the `core` submodule: clone with `--recursive`, or `git submodule update --init --recursive`), with the
+Android and iOS apps; `src-tauri` is the desktop app around it. The TV and Live pages, their scripts,
+fonts and the interface translations (`i18n`) are the core's (`core/web`): the build copies them into
+`ui/`, so change them in the core.
 
 Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed (the version must be newer than
 the latest release). Each executable is signed for the auto-update with the `UPDATE_SIGNING_KEY_PEM`

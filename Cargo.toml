@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "core", "core/ffi", "ps", "xbox"]
-# `cargo build` / `cargo test` at the top build the desktop app (and its core); the phone library
-# (core/ffi) is built on its own: see core/README.md
-default-members = ["src-tauri", "core", "core/ffi", "ps", "xbox"]
+members = ["src-tauri", "ps", "xbox"]
+# the shared core (vi-translator-client-core, the `core` submodule) is a workspace of its own: the app
+# builds it as a path dependency; its tests and the phone library (core/ffi) are built in there (see
+# core/README.md)
+exclude = ["core"]
+# `cargo build` / `cargo test` at the top build and test the desktop app
+default-members = ["src-tauri", "ps", "xbox"]
 
 [workspace.package]
 # the app's version (the release workflow sets it from the tag)
