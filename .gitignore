@@ -9,3 +9,13 @@
 .idea/
 .vscode/
 *.part
+
+# the shared pages and files, copied from the core (core/web) by src-tauri/build.rs
+/ui/tv.html
+/ui/live.html
+/ui/common.js
+/ui/snapshot.js
+/ui/fonts.css
+/ui/i18n.js
+/ui/i18n/
+/ui/fonts/
