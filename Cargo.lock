@@ -7523,6 +7523,7 @@ dependencies = [
  "uuid",
  "vi-translator-core",
  "vi-translator-ps",
+ "vi-translator-psn",
  "vi-translator-xbox",
  "webview2-com",
  "windows",
@@ -7565,6 +7566,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vi-translator-psn"
+version = "1.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "vi-translator-xbox"
 version = "1.5.1"
 dependencies = [
@@ -7577,6 +7589,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+ "webpki-root-certs",
  "webrtc",
 ]
 
