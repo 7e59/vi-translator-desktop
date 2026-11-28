@@ -1938,12 +1938,10 @@ fn main() {
             ps5::init(app.handle().clone(), &data_dir());
             xbox_native::init(app.handle().clone(), &data_dir());
             {
-                // settings from before the shared stream resolution (Streaming): the one the PS5's or
-                // the Xbox's panel saved moves in, once
+                // settings from before the stream resolutions were config.json's (Streaming): the ones
+                // the PS5's and the Xbox's panels saved move in, once (0: never set, the app's default)
                 let mut c = cfg.lock().unwrap();
-                if std::mem::take(&mut c.stream_resolution_new) {
-                    let (p, x) = (ps5::saved().resolution, xbox_native::saved().resolution);
-                    c.stream_resolution = if p == 720 || (p == 0 && x == 720) { 720 } else { 1080 };
+                if c.adopt_stream_resolutions(ps5::saved().resolution, xbox_native::saved().resolution) {
                     let _ = c.save(&config_path());
                 }
             }

@@ -40,7 +40,7 @@ pub struct Saved {
     pub account_name: String,
     #[serde(default)]
     pub console: Option<Console>,
-    /// the stream's height before it was a shared setting (config.json's `stream_resolution`): 1080
+    /// the stream's height before it was a setting of config.json's (`ps5_resolution`): 1080
     /// or 720 (0: 1080). Read once, when it moves there (main.rs).
     #[serde(default)]
     pub resolution: u32,
@@ -458,7 +458,7 @@ pub fn start(shared: Arc<Shared>) -> Ps5Capture {
         let out = Out::new(shared.clone(), COLOR, true, opts.threaded, meter.clone());
         let wanted = out.wanted();
         let screen = Arc::new(ToShared { out, state: Mutex::new(None) });
-        let (width, height) = opts.size();
+        let (width, height) = opts.size(false);
         let video = ps::Video { width, height, fps: opts.fps, bitrate: opts.bitrate, h265 };
         let options = ps::play::Options { decoder: Some(decoder), wanted, fast_recovery: opts.fast_recovery };
         let player = match ps::play::Player::start_with(&host, &rk, &rp, video, g().sound.clone(), screen.clone(), options) {
@@ -475,7 +475,7 @@ pub fn start(shared: Arc<Shared>) -> Ps5Capture {
         g().may_wake.store(true, Ordering::Relaxed);
         while !s2.load(Ordering::Relaxed) && !g().restart.swap(false, Ordering::Relaxed) {
             // (a Streaming setting the stream starts with changed: started again with it)
-            if shared.stream_opts.lock().unwrap().restart_key() != opts.restart_key() {
+            if shared.stream_opts.lock().unwrap().restart_key(false) != opts.restart_key(false) {
                 break;
             }
             ticker.tick(&shared, &meter, player.stats.lost.load(Ordering::Relaxed));

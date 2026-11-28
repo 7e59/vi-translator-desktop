@@ -27,7 +27,9 @@ pub struct StreamOpts {
     pub fps: u32,
     /// kbit/s as asked of the console (`Config::stream_bitrate`)
     pub bitrate: u32,
-    pub resolution: u32,
+    /// each console's stream height (`Config::ps5_resolution`, `Config::xbox_resolution`)
+    pub ps5_resolution: u32,
+    pub xbox_resolution: u32,
     pub fast_recovery: bool,
 }
 
@@ -47,22 +49,33 @@ impl StreamOpts {
             read_fps: c.stream_read_fps,
             hardware: c.stream_decoder == "hardware",
             h265: c.stream_codec == "h265",
-            fps: c.stream_fps,
+            fps: if c.stream_fps == 0 { c.default_stream_fps() } else { c.stream_fps },
             bitrate: c.stream_bitrate(),
-            resolution: if c.stream_resolution == 720 { 720 } else { 1080 },
+            ps5_resolution: c.ps5_resolution(),
+            xbox_resolution: c.xbox_resolution(),
             fast_recovery: c.stream_fast_recovery,
         }
     }
 
     /// The settings a stream is started with: changing one starts it again (the numbers and the
     /// reading rate apply while it plays).
-    pub fn restart_key(&self) -> (bool, bool, bool, u32, u32, u32, bool) {
-        (self.threaded, self.hardware, self.h265, self.fps, self.bitrate, self.resolution, self.fast_recovery)
+    /// (`xbox`: the Xbox's stream, which has its own resolution and none of the PS5's network settings)
+    pub fn restart_key(&self, xbox: bool) -> (bool, bool, bool, u32, u32, u32, bool) {
+        if xbox {
+            (self.threaded, self.hardware, false, 0, 0, self.xbox_resolution, self.fast_recovery)
+        } else {
+            (self.threaded, self.hardware, self.h265, self.fps, self.bitrate, self.ps5_resolution, self.fast_recovery)
+        }
     }
 
-    /// (width, height) for the resolution
-    pub fn size(&self) -> (u32, u32) {
-        if self.resolution == 720 { (1280, 720) } else { (1920, 1080) }
+    /// The console's stream height.
+    pub fn resolution(&self, xbox: bool) -> u32 {
+        if xbox { self.xbox_resolution } else { self.ps5_resolution }
+    }
+
+    /// (width, height) of the console's stream
+    pub fn size(&self, xbox: bool) -> (u32, u32) {
+        if self.resolution(xbox) == 720 { (1280, 720) } else { (1920, 1080) }
     }
 }
 
@@ -70,7 +83,7 @@ impl StreamOpts {
 /// chip's when chosen and there (else OpenH264, saying why), and H.265 only with the graphics chip's
 /// decoder for it (OpenH264 has none: else H.264, saying why). `h265`: the console can send H.265 (the PS5; the Xbox sends H.264).
 pub fn decoder(opts: &StreamOpts, h265: bool, meter: Arc<StreamMeter>, log: &dyn Fn(&str)) -> Result<(Box<dyn VideoDecoder>, bool), String> {
-    let (w, h) = opts.size();
+    let (w, h) = opts.size(!h265);
     let mut use_h265 = h265 && opts.h265;
     if use_h265 && !opts.hardware {
         log("the software decoder (OpenH264) has no H.265: the stream is H.264 (H.265 needs Video decoder: Hardware)");
@@ -275,15 +288,18 @@ mod tests {
     #[test]
     fn the_defaults_are_the_old_stream() {
         let o = StreamOpts::default();
-        assert_eq!(o, StreamOpts { stats: false, threaded: false, read_fps: 0, hardware: false, h265: false, fps: 60, bitrate: 15000, resolution: 1080, fast_recovery: false });
-        assert_eq!(o.size(), (1920, 1080));
-        let mut c = Config { stream_resolution: 720, stream_bitrate_kbps: 0, stream_stats: true, ..Config::default() };
+        assert_eq!(o, StreamOpts { stats: false, threaded: false, read_fps: 0, hardware: false, h265: false, fps: 60, bitrate: 15000, ps5_resolution: 1080, xbox_resolution: 1080, fast_recovery: false });
+        assert_eq!((o.size(false), o.size(true)), ((1920, 1080), (1920, 1080)));
+        let mut c = Config { ps5_resolution: 720, stream_bitrate_kbps: 0, stream_stats: true, ..Config::default() };
         c.normalize();
         let o2 = StreamOpts::from(&c);
-        assert_eq!((o2.size(), o2.bitrate), ((1280, 720), 10000));
-        // (the numbers don't start the stream again; the resolution does)
-        assert_ne!(o.restart_key(), o2.restart_key());
-        assert_eq!(StreamOpts { stats: true, read_fps: 12, ..o.clone() }.restart_key(), o.restart_key());
+        assert_eq!((o2.size(false), o2.size(true), o2.bitrate), ((1280, 720), (1920, 1080), 10000));
+        // (the numbers don't start a stream again; its own resolution does, the other console's doesn't)
+        assert_ne!(o.restart_key(false), o2.restart_key(false));
+        assert_eq!(o.restart_key(true), o2.restart_key(true));
+        assert_eq!(StreamOpts { stats: true, read_fps: 12, ..o.clone() }.restart_key(false), o.restart_key(false));
+        // (the PS5's frame rate and bitrate are nothing to the Xbox's stream)
+        assert_eq!(StreamOpts { fps: 30, bitrate: 5000, ..o.clone() }.restart_key(true), o.restart_key(true));
     }
 
     #[test]

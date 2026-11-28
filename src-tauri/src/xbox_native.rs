@@ -45,7 +45,7 @@ pub struct Saved {
     pub gamertag: String,
     #[serde(default)]
     pub console: Option<Console>,
-    /// the stream's height before it was a shared setting (config.json's `stream_resolution`): 1080
+    /// the stream's height before it was a setting of config.json's (`xbox_resolution`): 1080
     /// or 720 (0: 1080). Read once, when it moves there (main.rs).
     #[serde(default)]
     pub resolution: u32,
@@ -438,7 +438,7 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
         let opts = shared.stream_opts.lock().unwrap().clone();
         let meter = Arc::new(StreamMeter::new());
         let screen = Arc::new(ToShared { out: Out::new(shared.clone(), COLOR, false, opts.threaded, meter.clone()) });
-        let res = opts.resolution;
+        let res = opts.resolution(true);
         let play = || {
             let decoder = match crate::stream::decoder(&opts, false, meter.clone(), &|t| eprintln!("[xbox] {t}")) {
                 Ok((d, _)) => Some(Box::new(XbDecoder(d)) as Box<dyn xb::play::Decoder>),
@@ -469,7 +469,7 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
                 continue;
             };
             // (a Streaming setting the stream starts with changed: started again with it)
-            if shared.stream_opts.lock().unwrap().restart_key() != opts.restart_key() {
+            if shared.stream_opts.lock().unwrap().restart_key(true) != opts.restart_key(true) {
                 break;
             }
             ticker.tick(&shared, &meter, p.stats.lost.load(Ordering::Relaxed));

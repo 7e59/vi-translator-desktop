@@ -567,9 +567,9 @@ function xboxConsoleStep(err) {
 function xboxChosen(s, err) {
   const name = s.console.name || "Xbox";
   const quality = el("select", { id: "xbox-quality" }, el("option", { value: "1080" }, "1080p"), el("option", { value: "720" }, "720p"));
-  // (the shared Streaming setting: the PS5's stream has the same; the stream starts again with it)
-  quality.value = String(cfg.stream_resolution === 720 ? 720 : 1080);
-  quality.addEventListener("change", () => { cfg.stream_resolution = +quality.value; save(false); renderStreaming(); });
+  // (Streaming's "Stream resolution (Xbox)" too; the stream starts again with it)
+  quality.value = String(cfg.xbox_resolution === 720 ? 720 : 1080);
+  quality.addEventListener("change", () => { cfg.xbox_resolution = +quality.value; save(false); renderStreaming(); });
   // the Xbox's sound on this PC: on or off, and its volume (heard at once)
   const on = el("input", { type: "checkbox", id: "xbox-sound" });
   on.checked = s.sound !== false;
@@ -840,9 +840,9 @@ function ps5Linked(s) {
   const name = s.console.name || "PS5";
   const note = el("p", { class: "small muted" });
   const quality = el("select", { id: "ps5-quality" }, el("option", { value: "1080" }, "1080p"), el("option", { value: "720" }, "720p"));
-  // (the shared Streaming setting: the Xbox's stream has the same; the stream starts again with it)
-  quality.value = String(cfg.stream_resolution === 720 ? 720 : 1080);
-  quality.addEventListener("change", () => { cfg.stream_resolution = +quality.value; save(false); renderStreaming(); });
+  // (Streaming's "Stream resolution (PS5)" too; the stream starts again with it)
+  quality.value = String(cfg.ps5_resolution === 720 ? 720 : 1080);
+  quality.addEventListener("change", () => { cfg.ps5_resolution = +quality.value; save(false); renderStreaming(); });
   return el("div", {},
     el("div", { class: "ps5-step done" },
       el("div", { class: "ps5-head" }, el("span", { class: "ps5-badge" }, "✓"),
@@ -1868,8 +1868,9 @@ function renderStreaming() {
         // (the numbers stay numbers in config.json)
         cfg[it.key] = typeof it.default === "number" ? Number(e.target.value) : e.target.value;
         save(false);
-        // (the PS5's and the Xbox's panels show the resolution too)
-        if (it.key === "stream_resolution") for (const id of ["ps5-quality", "xbox-quality"]) if ($(id)) $(id).value = e.target.value;
+        // (the PS5's and the Xbox's panels show their resolution too)
+        const panel = { ps5_resolution: "ps5-quality", xbox_resolution: "xbox-quality" }[it.key];
+        if (panel && $(panel)) $(panel).value = e.target.value;
       });
     } else continue;
     form.appendChild(f);
