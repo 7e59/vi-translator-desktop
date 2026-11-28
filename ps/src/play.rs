@@ -10,18 +10,7 @@ use std::time::{Duration, Instant};
 use crate::decode::{Decoded, OpenH264, VideoDecoder};
 use crate::{Error, Event, Handler, Pad, Session, Video, buttons};
 
-/// One decoded picture, 4:2:0: a full-size luma plane and quarter-size chroma planes, each with
-/// its own row length. Studio range (16–235), BT.709, as the PS5 sends it.
-pub struct I420 {
-    pub w: u32,
-    pub h: u32,
-    pub y: Vec<u8>,
-    pub u: Vec<u8>,
-    pub v: Vec<u8>,
-    /// bytes per row of y, and of u and v
-    pub y_stride: usize,
-    pub uv_stride: usize,
-}
+pub use crate::decode::I420;
 
 /// Where a stream's picture and news go (on chiaki's threads).
 pub trait Screen: Send + Sync {

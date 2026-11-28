@@ -3607,6 +3607,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "moq-vaapi"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e1eee8b86560f73818e82838ac5ec60b04f1251deb94df35640de190db67f5"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "libloading 0.8.9",
+ "log",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7555,15 +7568,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vi-translator-decode"
+version = "1.5.1"
+dependencies = [
+ "moq-vaapi",
+ "openh264",
+ "windows",
+]
+
+[[package]]
 name = "vi-translator-ps"
 version = "1.5.1"
 dependencies = [
  "cc",
  "if-addrs",
- "openh264",
  "opus",
  "sdl2",
- "windows",
+ "vi-translator-decode",
 ]
 
 [[package]]
