@@ -19,7 +19,9 @@ use vi_translator_ps as ps;
 use vi_translator_xbox as xb;
 use xb::play::Status;
 
-use crate::capture::{Shared, YuvColor, YuvFrame};
+use crate::capture::{Shared, YuvColor};
+use crate::stream::{Out, Ticker};
+use vi_translator_core::stream::StreamMeter;
 
 /// The source value for the app's own Xbox player.
 pub const PREFIX: &str = "xbox:";
@@ -43,7 +45,8 @@ pub struct Saved {
     pub gamertag: String,
     #[serde(default)]
     pub console: Option<Console>,
-    /// the stream's height: 1080 or 720 (0: 1080)
+    /// the stream's height before it was a shared setting (config.json's `stream_resolution`): 1080
+    /// or 720 (0: 1080). Read once, when it moves there (main.rs).
     #[serde(default)]
     pub resolution: u32,
     #[serde(default)]
@@ -142,7 +145,6 @@ pub fn status() -> serde_json::Value {
         "gamertag": s.gamertag,
         "code": code.map(|c| serde_json::json!({ "code": c.user_code, "uri": c.uri, "seconds": c.expires_at.saturating_duration_since(Instant::now()).as_secs() })),
         "console": s.console,
-        "resolution": if s.resolution == 720 { 720 } else { 1080 },
         "sound": !s.sound_off,
         "volume": s.volume.unwrap_or(100),
         "controllers": !s.controllers_off,
@@ -305,13 +307,6 @@ pub fn forget_console() {
 
 // ---------------------------------------------------------------------------------------- settings
 
-pub fn set_resolution(r: u32) {
-    let mut s = saved();
-    s.resolution = if r == 720 { 720 } else { 1080 };
-    save(&s);
-    g().restart.store(true, Ordering::Relaxed);
-}
-
 /// The Xbox's sound on this computer: on or off, and its volume (0–100); heard at once.
 pub fn set_sound(on: bool, volume: u32) {
     let g = g();
@@ -352,35 +347,32 @@ impl XboxCapture {
 }
 
 /// The picture into the app: every frame as YUY2 for the preview (at the preview rate) and as RGBA
-/// for the reading (at the capture rate). BT.709, studio range.
+/// for the reading (at the capture rate, or the stream's own: stream.rs). BT.709, studio range.
 struct ToShared {
-    shared: Arc<Shared>,
-    times: Mutex<(Instant, Instant)>,
+    out: Out,
+}
+
+/// The decoder the Streaming settings chose (stream.rs: OpenH264, or the graphics chip's), as the
+/// Xbox player takes it.
+struct XbDecoder(Box<dyn ps::decode::VideoDecoder>);
+
+impl xb::play::Decoder for XbDecoder {
+    fn decode(&mut self, au: &[u8], want: bool) -> Result<xb::play::Decoded, String> {
+        Ok(match self.0.decode(au, want)? {
+            ps::decode::Decoded::Nothing => xb::play::Decoded::Nothing,
+            ps::decode::Decoded::Skipped { .. } => xb::play::Decoded::Skipped,
+            ps::decode::Decoded::Picture(f) => {
+                xb::play::Decoded::Picture(xb::play::I420 { w: f.w, h: f.h, y: f.y, u: f.u, v: f.v, y_stride: f.y_stride, uv_stride: f.uv_stride })
+            }
+        })
+    }
 }
 
 const COLOR: YuvColor = YuvColor { bt709: true, full_range: false };
 
 impl xb::play::Screen for ToShared {
     fn frame(&self, f: xb::play::I420) {
-        let (full, preview) = {
-            let t = self.times.lock().unwrap();
-            (self.shared.full_due(t.0), self.shared.preview_due(t.1))
-        };
-        if !full && !preview {
-            return;
-        }
-        let f = ps::play::I420 { w: f.w, h: f.h, y: f.y, u: f.u, v: f.v, y_stride: f.y_stride, uv_stride: f.uv_stride };
-        let yuy2 = ps::play::i420_to_yuy2(&f, false);
-        let w = f.w & !1;
-        let mut t = self.times.lock().unwrap();
-        if full {
-            t.0 = Instant::now();
-            self.shared.put_full(w, f.h, crate::capture::yuy2_to_rgba(&yuy2, w, f.h, COLOR));
-        }
-        if preview {
-            t.1 = Instant::now();
-            self.shared.put_preview_yuv(YuvFrame { w, h: f.h, color: COLOR, data: yuy2 });
-        }
+        self.out.frame(ps::play::I420 { w: f.w, h: f.h, y: f.y, u: f.u, v: f.v, y_stride: f.y_stride, uv_stride: f.uv_stride });
     }
 
     fn log(&self, level: i32, text: &str) {
@@ -441,10 +433,23 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
             set("Xbox: choose your console in Source first.".into());
             return wait(30);
         };
-        let screen = Arc::new(ToShared { shared: shared.clone(), times: Mutex::new((Instant::now() - Duration::from_secs(1), Instant::now() - Duration::from_secs(1))) });
-        let res = if saved().resolution == 720 { 720 } else { 1080 };
-        let play = || xb::play::Player::start(account.clone(), &c.id, res, tz_minutes(), g().settings.clone(), screen.clone());
+        // the Streaming settings: the picture's size, its decoder, where it's converted, recovery
+        // (the Xbox sends H.264 at a size of Microsoft's choosing for the resolution; no frame rate or bitrate)
+        let opts = shared.stream_opts.lock().unwrap().clone();
+        let meter = Arc::new(StreamMeter::new());
+        let screen = Arc::new(ToShared { out: Out::new(shared.clone(), COLOR, false, opts.threaded, meter.clone()) });
+        let res = opts.resolution;
+        let play = || {
+            let decoder = match crate::stream::decoder(&opts, false, meter.clone(), &|t| eprintln!("[xbox] {t}")) {
+                Ok((d, _)) => Some(Box::new(XbDecoder(d)) as Box<dyn xb::play::Decoder>),
+                // (the player's own OpenH264 then says what's wrong)
+                Err(_) => None,
+            };
+            let options = xb::play::Options { decoder, wanted: screen.out.wanted().map(|w| Box::new(w) as Box<dyn Fn() -> bool + Send>), fast_recovery: opts.fast_recovery };
+            xb::play::Player::start_with(account.clone(), &c.id, res, tz_minutes(), g().settings.clone(), screen.clone(), options)
+        };
         let mut player = Some(play());
+        let mut ticker = Ticker::new();
         // paused while the console shows Home (so the game keeps HDR and Atmos on the TV)
         let home = HomeWatch::start(account.clone(), c.id.clone());
         let mut last = None;
@@ -463,6 +468,11 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
+            // (a Streaming setting the stream starts with changed: started again with it)
+            if shared.stream_opts.lock().unwrap().restart_key() != opts.restart_key() {
+                break;
+            }
+            ticker.tick(&shared, &meter, p.stats.lost.load(Ordering::Relaxed));
             let st = p.status();
             let pads = p.stats.controllers.load(Ordering::Relaxed);
             // (this computer's controllers in the stream: the game is played here, never paused)
@@ -488,6 +498,7 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
                     set_error(why.clone());
                 }
                 drop(player);
+                shared.stream_stats.lock().unwrap().clear();
                 set(status_line(&st, &c.name, pads));
                 return wait(if matches!(st, Status::Failed(_)) { 15 } else { 3 });
             }
@@ -495,6 +506,7 @@ pub fn start(shared: Arc<Shared>) -> XboxCapture {
             std::thread::sleep(Duration::from_millis(100));
         }
         drop(player);
+        shared.stream_stats.lock().unwrap().clear();
     });
     XboxCapture { stop, handle }
 }
