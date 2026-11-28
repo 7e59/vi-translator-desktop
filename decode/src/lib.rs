@@ -1,12 +1,29 @@
 //! The stream's picture decoders (Streaming → Video decoder), for the PS5's stream and the Xbox's:
-//! OpenH264 on the CPU (the default, as it always was), or the graphics chip through Media
-//! Foundation on Windows (H.264 and, where the system has its decoder, H.265). Either hands back
-//! 4:2:0 planes ([`I420`]) whose layout is known, so everything after the decoder is the same.
+//! OpenH264 on the CPU (the default, as it always was), or the graphics chip's: Media Foundation on
+//! Windows, VideoToolbox on macOS (`vt`), VA-API on Linux (`vaapi`), each H.264 and, where the
+//! chip has it, H.265. Each hands back 4:2:0 planes ([`I420`]) whose layout is known, so
+//! everything after the decoder is the same.
 //!
-//! The graphics chip's decoder is only on Windows for now: on macOS and Linux asking for it gives
-//! the CPU's, with the reason logged ([`open`]).
+//! When the graphics chip's decoder can't start (no decoder for the codec, no driver, no libva…)
+//! asking for it gives the CPU's, with the reason logged ([`open`]).
 
-use crate::play::I420;
+#[cfg(target_os = "linux")]
+mod vaapi;
+#[cfg(target_os = "macos")]
+mod vt;
+
+/// One decoded picture, 4:2:0: a full-size luma plane and quarter-size chroma planes, each with
+/// its own row length. Studio range (16–235), BT.709, as the PS5 sends it.
+pub struct I420 {
+    pub w: u32,
+    pub h: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+    /// bytes per row of y, and of u and v
+    pub y_stride: usize,
+    pub uv_stride: usize,
+}
 
 /// What a decoder made of one encoded picture.
 pub enum Decoded {
@@ -22,7 +39,8 @@ pub trait VideoDecoder: Send {
     /// One encoded picture (Annex B). `want`: a picture from it would be used now (else its planes
     /// may be left where they are: [`Decoded::Skipped`]).
     fn decode(&mut self, data: &[u8], want: bool) -> Result<Decoded, String>;
-    /// Its name in the stream's numbers ("OpenH264", "Media Foundation (GPU)").
+    /// Its name in the stream's numbers ("OpenH264", "Media Foundation (GPU)", "VideoToolbox (GPU)",
+    /// "VA-API (GPU)").
     fn name(&self) -> &'static str;
 }
 
@@ -83,23 +101,38 @@ fn open_hardware(h265: bool, width: u32, height: u32) -> Result<Box<dyn VideoDec
     mf::Mf::new(h265, width, height).map(|d| Box::new(d) as Box<dyn VideoDecoder>)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn open_hardware(h265: bool, _width: u32, _height: u32) -> Result<Box<dyn VideoDecoder>, String> {
+    vt::Vt::new(h265, true).map(|d| Box::new(d) as Box<dyn VideoDecoder>)
+}
+
+#[cfg(target_os = "linux")]
+fn open_hardware(h265: bool, _width: u32, _height: u32) -> Result<Box<dyn VideoDecoder>, String> {
+    vaapi::open(h265)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn open_hardware(_h265: bool, _width: u32, _height: u32) -> Result<Box<dyn VideoDecoder>, String> {
-    Err("only on Windows in this version".into())
+    Err("not on this system".into())
 }
 
 /// NV12 rows (a luma plane, then one plane of U V pairs) as `I420`'s three planes: the chroma pairs
 /// split while they're copied out anyway.
 pub fn nv12_to_i420(src: &[u8], pitch: usize, plane_h: usize, w: usize, h: usize) -> I420 {
+    nv12_planes_to_i420(src, pitch, &src[pitch * plane_h..], pitch, w, h)
+}
+
+/// [`nv12_to_i420`] for planes that aren't one after the other, each with its own row length (as
+/// VideoToolbox's and VA-API's pictures have them).
+pub fn nv12_planes_to_i420(luma: &[u8], y_pitch: usize, uv: &[u8], uv_pitch: usize, w: usize, h: usize) -> I420 {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let mut y = vec![0u8; w * h];
     for r in 0..h {
-        y[r * w..(r + 1) * w].copy_from_slice(&src[r * pitch..r * pitch + w]);
+        y[r * w..(r + 1) * w].copy_from_slice(&luma[r * y_pitch..r * y_pitch + w]);
     }
-    let uv = &src[pitch * plane_h..];
     let (mut u, mut v) = (vec![0u8; cw * ch], vec![0u8; cw * ch]);
     for r in 0..ch {
-        let row = &uv[r * pitch..r * pitch + cw * 2];
+        let row = &uv[r * uv_pitch..r * uv_pitch + cw * 2];
         for (x, p) in row.chunks_exact(2).enumerate() {
             u[r * cw + x] = p[0];
             v[r * cw + x] = p[1];
@@ -251,7 +284,7 @@ mod mf {
         }
 
         /// A picture's NV12 planes read back (from the graphics chip) as I420.
-        fn read(&self, sample: &IMFSample) -> Result<crate::play::I420, String> {
+        fn read(&self, sample: &IMFSample) -> Result<crate::I420, String> {
             unsafe {
                 let buf = sample.GetBufferByIndex(0).map_err(e("picture"))?;
                 // (on the graphics chip the frame is a texture: its planes are as high as the texture)
@@ -380,62 +413,162 @@ mod tests {
         assert_eq!((d.name(), why), ("OpenH264", None));
     }
 
-    /// A short stream made with OpenH264's encoder (a gradient with a square moving across it), as
-    /// encoded pictures.
+    /// One picture of the test streams (a gradient with a square moving across it): I420 planes.
+    fn test_picture(w: usize, h: usize, i: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let y: Vec<u8> = (0..w * h).map(|p| {
+            let (x, r) = (p % w, p / w);
+            if (x / 40) == i && (r / 40) == 2 { 235 } else { (16 + (x * 200 / w)) as u8 }
+        }).collect();
+        let u: Vec<u8> = (0..w * h / 4).map(|p| (64 + (p % (w / 2)) * 128 / (w / 2)) as u8).collect();
+        (y, u, vec![128u8; w * h / 4])
+    }
+
+    /// A short stream made with OpenH264's encoder, as encoded pictures.
     fn test_stream(w: usize, h: usize, n: usize) -> Vec<Vec<u8>> {
         use openh264::formats::YUVSlices;
         let mut enc = openh264::encoder::Encoder::new().unwrap();
         (0..n)
             .map(|i| {
-                let y: Vec<u8> = (0..w * h).map(|p| {
-                    let (x, r) = (p % w, p / w);
-                    if (x / 40) == i && (r / 40) == 2 { 235 } else { (16 + (x * 200 / w)) as u8 }
-                }).collect();
-                let u: Vec<u8> = (0..w * h / 4).map(|p| (64 + (p % (w / 2)) * 128 / (w / 2)) as u8).collect();
-                let v = vec![128u8; w * h / 4];
+                let (y, u, v) = test_picture(w, h, i);
                 enc.encode(&YUVSlices::new((&y, &u, &v), (w, h), (w, w / 2, w / 2))).unwrap().to_vec()
             })
             .collect()
     }
 
-    /// The graphics chip's decoder makes the same pictures as OpenH264 (where Windows has one).
-    #[test]
-    fn the_graphics_chip_decodes_as_the_cpu_does() {
-        let (w, h) = (1280usize, 720usize);
-        let Ok((mut hw, None)) = open(true, false, w as u32, h as u32) else {
-            eprintln!("no hardware decoder here: skipped");
-            return;
-        };
-        let mut sw = OpenH264::new().unwrap();
-        let (mut a, mut b) = (None, None);
-        for au in test_stream(w, h, 12) {
-            if let Decoded::Picture(f) = hw.decode(&au, true).unwrap() {
-                a = Some(f);
-            }
-            if let Decoded::Picture(f) = sw.decode(&au, true).unwrap() {
-                b = Some(f);
+    /// The same pictures as an H.265 stream (8 of 640 x 360, x265 at QP 10: next to lossless), split
+    /// into access units as the consoles send them.
+    fn test_stream_h265() -> Vec<Vec<u8>> {
+        let data = include_bytes!("../testdata/gradient-640x360.h265");
+        let mut nals = Vec::new();
+        let mut i = 0;
+        while i + 3 <= data.len() {
+            if data[i..i + 3] == [0, 0, 1] {
+                nals.push(i + 3);
+                i += 3;
+            } else {
+                i += 1;
             }
         }
-        let (a, b) = (a.expect("a picture from the graphics chip"), b.expect("a picture from OpenH264"));
-        assert_eq!((a.w, a.h), (b.w, b.h));
-        let diff = |pa: &[u8], sa: usize, pb: &[u8], sb: usize, pw: usize, ph: usize| {
-            let mut t = 0u64;
-            for r in 0..ph {
-                for x in 0..pw {
-                    t += (pa[r * sa + x] as i32 - pb[r * sb + x] as i32).unsigned_abs() as u64;
-                }
+        let mut aus: Vec<Vec<u8>> = Vec::new();
+        let mut au = Vec::new();
+        let mut has_slice = false;
+        for (k, &s) in nals.iter().enumerate() {
+            let end = nals.get(k + 1).map_or(data.len(), |&e| e - 3);
+            let nal = &data[s..end];
+            let nal = &nal[..nal.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1)];
+            let t = (nal[0] >> 1) & 0x3f;
+            // (a picture's first slice, or a parameter set after a slice, starts the next unit)
+            let starts = if t < 32 { nal[2] & 0x80 != 0 } else { true };
+            if starts && has_slice {
+                aus.push(std::mem::take(&mut au));
+                has_slice = false;
             }
-            t as f64 / (pw * ph) as f64
-        };
-        let dy = diff(&a.y, a.y_stride, &b.y, b.y_stride, w, h);
-        let du = diff(&a.u, a.uv_stride, &b.u, b.uv_stride, w / 2, h / 2);
-        assert!(dy < 1.0 && du < 1.0, "luma {dy}, chroma {du}");
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(nal);
+            has_slice |= t < 32;
+        }
+        aus.push(au);
+        aus
+    }
+
+    /// The mean difference of two planes.
+    fn diff(pa: &[u8], sa: usize, pb: &[u8], sb: usize, pw: usize, ph: usize) -> f64 {
+        let mut t = 0u64;
+        for r in 0..ph {
+            for x in 0..pw {
+                t += (pa[r * sa + x] as i32 - pb[r * sb + x] as i32).unsigned_abs() as u64;
+            }
+        }
+        t as f64 / (pw * ph) as f64
+    }
+
+    /// `hw` makes the same pictures as OpenH264, one for each encoded picture, as it arrives.
+    fn decodes_as_the_cpu_does(hw: &mut dyn VideoDecoder) {
+        let (w, h) = (1280usize, 720usize);
+        let mut sw = OpenH264::new().unwrap();
+        let mut n = 0;
+        for (i, au) in test_stream(w, h, 12).iter().enumerate() {
+            let (Decoded::Picture(a), Decoded::Picture(b)) = (hw.decode(au, true).unwrap(), sw.decode(au, true).unwrap()) else {
+                panic!("picture {i}: no picture from one of them (each comes out as it's decoded)");
+            };
+            assert_eq!((a.w, a.h), (b.w, b.h));
+            let dy = diff(&a.y, a.y_stride, &b.y, b.y_stride, w, h);
+            let du = diff(&a.u, a.uv_stride, &b.u, b.uv_stride, w / 2, h / 2);
+            let dv = diff(&a.v, a.uv_stride, &b.v, b.uv_stride, w / 2, h / 2);
+            assert!(dy < 1.0 && du < 1.0 && dv < 1.0, "picture {i}: luma {dy}, chroma {du} {dv}");
+            n += 1;
+        }
+        eprintln!("{}: {n} pictures as OpenH264's", hw.name());
         // (not wanted: decoded, not read back)
         assert!(matches!(hw.decode(&test_stream(w, h, 1)[0], false).unwrap(), Decoded::Skipped { .. } | Decoded::Nothing));
     }
 
-    /// Where Windows has the decoder and a graphics chip: it starts and takes a stream (prints what it
-    /// found; `cargo test -p vi-translator-ps -- --nocapture`).
+    /// `hw` decodes the H.265 stream to the pictures it was made from.
+    fn decodes_h265(hw: &mut dyn VideoDecoder) {
+        let (w, h) = (640usize, 360usize);
+        let mut n = 0;
+        for au in test_stream_h265() {
+            let Decoded::Picture(a) = hw.decode(&au, true).unwrap() else { continue };
+            assert_eq!((a.w, a.h), (w as u32, h as u32));
+            let (y, u, v) = test_picture(w, h, n);
+            let (dy, du, dv) = (diff(&a.y, a.y_stride, &y, w, w, h), diff(&a.u, a.uv_stride, &u, w / 2, w / 2, h / 2), diff(&a.v, a.uv_stride, &v, w / 2, w / 2, h / 2));
+            assert!(dy < 1.0 && du < 1.0 && dv < 1.0, "picture {n}: luma {dy}, chroma {du} {dv}");
+            n += 1;
+        }
+        eprintln!("{}: {n} H.265 pictures as they were made", hw.name());
+        assert_eq!(n, 8, "a picture for each one in the stream");
+    }
+
+    /// The graphics chip's decoder makes the same pictures as OpenH264 (where the system has one).
+    #[test]
+    fn the_graphics_chip_decodes_as_the_cpu_does() {
+        match open(true, false, 1280, 720) {
+            Ok((mut hw, None)) => decodes_as_the_cpu_does(hw.as_mut()),
+            _ => eprintln!("no hardware decoder here: skipped"),
+        }
+    }
+
+    /// The graphics chip's H.265 decoder (where the system has one) decodes the stream right.
+    #[test]
+    fn the_graphics_chip_decodes_h265() {
+        match open(true, true, 640, 360) {
+            Ok((mut hw, None)) => decodes_h265(hw.as_mut()),
+            _ => eprintln!("no hardware H.265 decoder here: skipped"),
+        }
+    }
+
+    /// macOS: VideoToolbox, on the graphics chip where the Mac has its decoder, else (a virtual Mac,
+    /// as on CI) its own decoders on the CPU: the same session, format and reading back either way.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_decodes_h264_and_h265() {
+        for h265 in [false, true] {
+            let mut d = vt::Vt::new(h265, true)
+                .or_else(|why| {
+                    eprintln!("hardware {}: {why}: VideoToolbox's own decoder instead", if h265 { "H.265" } else { "H.264" });
+                    vt::Vt::new(h265, false)
+                })
+                .unwrap();
+            if h265 { decodes_h265(&mut d) } else { decodes_as_the_cpu_does(&mut d) }
+        }
+    }
+
+    /// Where the system has no graphics chip's decoder (CI's runners: `VT_EXPECT_NO_GPU`), choosing
+    /// it gives OpenH264 and says why.
+    #[test]
+    fn without_the_graphics_chip_the_cpu_decodes() {
+        let (d, why) = open(true, false, 1920, 1080).unwrap();
+        eprintln!("hardware chosen: {} ({why:?})", d.name());
+        if std::env::var("VT_EXPECT_NO_GPU").is_ok_and(|v| !v.is_empty()) {
+            assert_eq!(d.name(), "OpenH264");
+            assert!(why.is_some_and(|w| w.len() > "hardware decoding unavailable".len()));
+            // (and H.265, which only the graphics chip has: an error, for the caller to ask for H.264)
+            assert!(open(true, true, 1920, 1080).is_err());
+        }
+    }
+
+    /// Where the system has the decoder and a graphics chip: it starts and takes a stream (prints what
+    /// it found; `cargo test -p vi-translator-decode -- --nocapture`).
     #[test]
     fn the_graphics_chip_decoder_starts_or_says_why() {
         match open(true, false, 1920, 1080) {

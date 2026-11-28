@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "ps"]
+members = ["src-tauri", "ps", "decode"]
 # the shared core (vi-translator-client-core, the `core` submodule) is a workspace of its own: the app
 # builds it, its Xbox crate (core/xbox) and its PSN crate (core/psn) as path dependencies; their tests
 # and the phone library (core/ffi) are built in there (see core/README.md)
 exclude = ["core"]
 # `cargo build` / `cargo test` at the top build and test the desktop app
-default-members = ["src-tauri", "ps"]
+default-members = ["src-tauri", "ps", "decode"]
 
 [workspace.package]
 # the app's version (the release workflow sets it from the tag)
