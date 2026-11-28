@@ -1354,34 +1354,10 @@ setInterval(() => { if (cfg && document.body.dataset.tab === "show") updateVcam(
 // (false on a build without the free offline translator, the Intel Mac app's: "local" then means the
 // reviewed translations only, as on the phone apps)
 let hasOffline = true;
-const ENGINES = [
-  { id: "local", name: "Local (offline)", badge: "Free", d: "Runs on this PC. No account or internet after a one-time ~110 MB download per language. Basic, literal quality. Not every language has one." },
-  { id: "deepl", name: "DeepL", badge: "Free tier", d: "Very good quality. The free API plan includes 500,000 characters a month." },
-  { id: "azure", name: "Microsoft Azure Translator", badge: "Free tier", d: "Good quality. The free tier includes 2 million characters a month." },
-  { id: "google", name: "Google Cloud Translation", badge: "Free tier", d: "Good quality. Around 500,000 free characters a month." },
-  { id: "libre", name: "LibreTranslate", badge: "Free / self-hosted", d: "Open source. Use your own server or a hosted one." },
-  { id: "claude", name: "Claude (Anthropic)", badge: "≈ $1 per game", d: "Best with slang, jokes and context. Can use a dialect. Paid per use." },
-  { id: "openai", name: "ChatGPT (OpenAI)", badge: "≈ $1 per game", d: "Natural translations with context, like Claude. Can use a dialect. Paid per use." },
-];
-const ENGINE_FIELDS = {
-  local: [],
-  deepl: [["deepl_key", "DeepL API key", "password", "Free keys end in :fx"]],
-  azure: [["azure_key", "Azure Translator key", "password"], ["azure_region", "Region (e.g. westeurope)", "text", "Leave empty for a global resource"]],
-  google: [["google_key", "Google Cloud API key", "password"]],
-  libre: [["libre_url", "Server URL", "text"], ["libre_key", "API key (if the server needs one)", "password"]],
-  claude: [
-    ["claude_key", "Anthropic API key", "password"],
-    ["claude_model", "Model", "select", null, [["claude-haiku-5-5", "Claude Haiku 5.5 — cheapest, fast"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 — better"], ["claude-opus-5-5", "Claude Opus 5.5 — best, ~40× Haiku's price"]]],
-    ["dialect", "Arabic variety", "select", null, [["msa", "Modern Standard (الفصحى)"], ["egyptian", "Egyptian (مصري)"], ["gulf", "Gulf (خليجي)"], ["levantine", "Levantine (شامي)"], ["saudi", "Saudi (سعودي)"]]],
-    ["llm_notes", "Your notes for the model", "textarea", "Optional. Names, places, terms or a tone to keep the same, one per line. They are sent with every line the model translates (ready translations don't use them)."],
-  ],
-  openai: [
-    ["openai_key", "OpenAI API key", "password"],
-    ["openai_model", "Model", "select", null, [["gpt-6-luna", "GPT-6 Luna — cheapest, fast"], ["gpt-6.1-terra", "GPT-6.1 Terra — better"], ["gpt-6.2-sol", "GPT-6.2 Sol — best, ~20× Luna's price"]]],
-    ["dialect", "Arabic variety", "select", null, [["msa", "Modern Standard (الفصحى)"], ["egyptian", "Egyptian (مصري)"], ["gulf", "Gulf (خليجي)"], ["levantine", "Levantine (شامي)"], ["saudi", "Saudi (سعودي)"]]],
-    ["llm_notes", "Your notes for the model", "textarea", "Optional. Names, places, terms or a tone to keep the same, one per line. They are sent with every line the model translates (ready translations don't use them)."],
-  ],
-};
+// The translation services, and each one's own settings (its key, model …): the core's settings schema
+// (useSchema), as the phone apps have them.
+let ENGINES = [];
+let ENGINE_ITEMS = [];
 
 let LANGS = [];
 
@@ -1452,8 +1428,9 @@ function renderEngines() {
   box.innerHTML = "";
   const form = document.createElement("div");
   form.className = "form";
-  // (the Arabic variety only applies to Arabic)
-  for (const [key, label, type, help, options] of (ENGINE_FIELDS[cfg.engine] || []).filter((f) => f[0] !== "dialect" || (cfg.target_lang || "ar") === "ar")) {
+  // (the chosen service's: the schema's conditions; the Arabic variety only applies to Arabic)
+  for (const it of ENGINE_ITEMS.filter((i) => holds(i.when))) {
+    const [key, label, type, help, options] = [it.key, it.label, it.kind, it.help, (it.options || []).map((o) => [o.value, o.label])];
     const f = document.createElement("div");
     f.className = "field";
     f.innerHTML = `<label>${t(label)}</label>`;
@@ -1464,7 +1441,7 @@ function renderEngines() {
     } else if (type === "textarea") {
       input = document.createElement("textarea");
       input.rows = 4;
-      input.maxLength = 1500;
+      input.maxLength = it.max_len || 1500;
       input.spellcheck = false;
       input.dir = "auto";
     } else {
@@ -1483,15 +1460,11 @@ function renderEngines() {
 
 // ------------------------------------------------------------------------------------- areas
 
-const PLACEMENTS = [["under_text", "Below the game's text box (same left edge, at most its width)"], ["above_text", "Just above the game's text (centred on it)"], ["above", "Above the area"], ["below", "Below the area"], ["right", "To the right"], ["left", "To the left"], ["over", "On top of the area"], ["custom", "Custom position (drag it in the preview)"]];
-// Where the Arabic box sits inside its region (preset placements).
-const TEXT_POS = [
-  ["", "Automatic for this placement"],
-  ["top-left", "Top left"], ["top-center", "Top centre"], ["top-right", "Top right"],
-  ["middle-left", "Middle left"], ["middle-center", "Middle centre"], ["middle-right", "Middle right"],
-  ["bottom-left", "Bottom left"], ["bottom-center", "Bottom centre"], ["bottom-right", "Bottom right"],
-];
-const POS_LABELS = { x: "Left %", y: "Top %", w: "Width %", h: "Height %" }; // (translated where drawn)
+// A read area's choices: where its translation goes, where the box sits in its region (preset placements),
+// its position fields' names (translated where drawn): the core's settings schema (useSchema).
+let PLACEMENTS = [];
+let TEXT_POS = [];
+let POS_LABELS = { x: "Left %", y: "Top %", w: "Width %", h: "Height %" };
 const OUT_KEYS = { x: "out_x", y: "out_y", w: "out_w", h: "out_h" };
 
 // Four percent inputs for a rectangle stored as fractions under the given keys.
@@ -1512,26 +1485,25 @@ function bindPosGrid(card, a, keys, cls) {
 }
 
 // How an area's translation comes on screen (config.rs AreaFx): kept for every profile, built-in
-// ones too (whose areas can't be changed: data-more keeps these on), by area id.
-const FADES = [0, 100, 150, 250, 400, 600];
+// ones too (whose areas can't be changed: data-more keeps these on), by area id. Its items are the core's
+// settings schema's (useSchema): one for a look of the profile is greyed out with the other, with its note.
+let FX_ITEMS = [];
 function fxFields(a) {
   const fx = AS.fxOf(cfg.fx_view || cfg.area_fx, a.id);
   const cover = AS.coverLook(cfg.profile_opts);
-  const dis = cover ? "" : "disabled";
   return `
       <div class="sub">${t("Showing the translation")}</div>
-      <label class="check"><input type="checkbox" class="fx-min" data-more="1" ${fx.cover_min ? "checked" : ""} ${dis}/> ${t("Black box at least as big as the game's text")}</label>
-      <label class="check"><input type="checkbox" class="fx-early" data-more="1" ${fx.cover_early ? "checked" : ""} ${dis}/> ${t("Black box as soon as the text appears, before its translation")}</label>
-      ${cover ? "" : `<p class="muted small">${t("The black box is for the look \"Over the game's text\" (Game profile).")}</p>`}
-      <label class="check"><input type="checkbox" class="fx-stack" data-more="1" ${fx.stack_up ? "checked" : ""}/> ${t("Lines stack up from the bottom line: the lines above are read only when the bottom one is there")}</label>
-      <label class="check"><input type="checkbox" class="fx-ride" data-more="1" ${fx.ride ? "checked" : ""} ${cover ? "disabled" : ""}/> ${t("Right above the stacked lines, moving up with them (with the subtitles and the bottom instructions as one block)")}</label>
-      ${cover ? `<p class="muted small">${t("Moving above the lines is for the look \"Above the game's text\" (Game profile).")}</p>` : ""}
-      <label class="check"><input type="checkbox" class="fx-accent" data-more="1" ${fx.accent ? "checked" : ""}/> ${t("A border in Vice City colours, to tell it apart")}</label>
-      <label class="check"><input type="checkbox" class="fx-reviewed" data-more="1" ${fx.reviewed_only ? "checked" : ""}/> ${t("Only reviewed translations: a reading that matches none isn't shown")}</label>
-      <div class="row field inline-label">
-        <label>${t("Fade in")}</label>
-        <select class="fx-fade grow" data-more="1">${FADES.map((ms) => `<option value="${ms}" ${fx.fade_ms === ms ? "selected" : ""}>${ms ? `${ms} ms` : t("Off")}</option>`).join("")}</select>
+      ${FX_ITEMS.map((it) => {
+        const off = (it.look === "cover" && !cover) || (it.look === "above" && cover);
+        const note = off && it.off_note ? `<p class="muted small">${t(it.off_note)}</p>` : "";
+        if (it.kind === "select") {
+          return `<div class="row field inline-label">
+        <label>${t(it.label)}</label>
+        <select class="fx grow" data-key="${it.key}" data-more="1">${it.options.map((o) => `<option value="${o.value}" ${fx[it.key] === o.value ? "selected" : ""}>${t(o.label)}</option>`).join("")}</select>
       </div>`;
+        }
+        return `<label class="check"><input type="checkbox" class="fx" data-key="${it.key}" data-more="1" ${fx[it.key] ? "checked" : ""} ${off ? "disabled" : ""}/> ${t(it.label)}</label>${note}`;
+      }).join("\n      ")}`;
 }
 function bindFx(c, a) {
   const set = (k, v) => {
@@ -1543,13 +1515,9 @@ function bindFx(c, a) {
     cfg.fx_view[a.id] = Object.assign(AS.fxOf(cfg.fx_view, a.id), { [k]: v });
     save();
   };
-  c.querySelector(".fx-min").addEventListener("change", (e) => set("cover_min", e.target.checked));
-  c.querySelector(".fx-early").addEventListener("change", (e) => set("cover_early", e.target.checked));
-  c.querySelector(".fx-fade").addEventListener("change", (e) => set("fade_ms", Number(e.target.value)));
-  c.querySelector(".fx-stack").addEventListener("change", (e) => set("stack_up", e.target.checked));
-  c.querySelector(".fx-ride").addEventListener("change", (e) => set("ride", e.target.checked));
-  c.querySelector(".fx-accent").addEventListener("change", (e) => set("accent", e.target.checked));
-  c.querySelector(".fx-reviewed").addEventListener("change", (e) => set("reviewed_only", e.target.checked));
+  for (const el of c.querySelectorAll(".fx[data-key]")) {
+    el.addEventListener("change", (e) => set(el.dataset.key, el.type === "checkbox" ? e.target.checked : Number(e.target.value)));
+  }
 }
 
 function renderAreas() {
@@ -1684,14 +1652,9 @@ $("add-area-2").addEventListener("click", addArea);
 const fitsLang = (f) => (f.covers || []).includes(cfg.target_lang || "ar");
 const langNative = () => (LANGS.find((l) => l.code === (cfg.target_lang || "ar")) || { native: "العربية" }).native;
 let FONT_LIST = [];
-// Free Arabic fonts shipped with the app (ui/fonts, SIL Open Font License).
-const BUNDLED_FONTS = [
-  { name: "Lalezar", note: "heavy display, great for game titles" },
-  { name: "Changa", note: "bold geometric" },
-  { name: "Cairo", note: "clean, many weights" },
-  { name: "Tajawal", note: "clean text" },
-  { name: "Noto Sans Arabic Medium", note: "like GTA VI's subtitles" },
-];
+// Free Arabic fonts shipped with the app (ui/fonts, SIL Open Font License), with what each is good for: the core's
+// settings schema (useSchema).
+let BUNDLED_FONTS = [];
 
 /** A font name as a CSS font-family value (a quoted string): for `el.style.fontFamily` only. */
 const fontCss = (name) => JSON.stringify(String(name || ""));
@@ -1720,21 +1683,9 @@ function fontOptions(current, defaultLabel) {
   return html;
 }
 
-const STYLE_FIELDS = [
-  ["font_family", "Font", "font"],
-  ["font_size", "Text size (px at 1080p; scales with the game window)", "size", 10, 96, 1],
-  ["bold", "Bold", "check"],
-  ["line_height", "Line spacing", "range", 1, 2.2, 0.05],
-  ["text_color", "Text color", "color"],
-  ["keep_colors", "Color highlighted words like the game does", "check"],
-  ["bg_color", "Box color", "color"],
-  ["bg_opacity", "Box opacity", "range", 0, 1, 0.05],
-  ["padding", "Box padding", "range", 0, 30, 1],
-  ["radius", "Box corner roundness", "range", 0, 30, 1],
-  ["outline_color", "Text outline color", "color"],
-  ["outline_width", "Text outline width", "range", 0, 6, 0.5],
-  ["shadow", "Text shadow", "check"],
-];
+// A read area's text style (config.rs Style; its font is chosen on its card): [key, label, kind, min, max, step],
+// the core's settings schema (useSchema).
+let STYLE_FIELDS = [];
 
 // Read areas whose Text style section is open (kept open when the list is drawn again).
 const styleOpen = new Set();
@@ -1829,7 +1780,7 @@ function rangeMoved(input, min, max, step) {
 }
 
 // The preview's fps badge: shown or not, and which corner (Show on → Preview).
-const FPS_CORNERS = [["top-left", "Top left"], ["top-right", "Top right"], ["bottom-left", "Bottom left"], ["bottom-right", "Bottom right"]];
+let FPS_CORNERS = []; // (the core's settings schema: useSchema)
 function applyFpsBadge() {
   const corner = FPS_CORNERS.some(([v]) => v === cfg.fps_corner) ? cfg.fps_corner : "top-right";
   $("fps").dataset.corner = corner;
@@ -1849,26 +1800,25 @@ function renderPreviewForm() {
   corner.value = $("fps").dataset.corner; // the corner actually used (an unknown value falls back to top right)
 }
 
+// Source → Timing's items: the core's settings schema (useSchema).
+let TIMING_ITEMS = [];
 function renderTiming() {
   const form = $("timing-form");
   form.innerHTML = "";
-  // the 4K picture: a 4K capture card runs at 4K, and the app's picture is shown at up to 3840 wide
-  const k4 = document.createElement("div");
-  k4.className = "field";
-  // (flex: a form's labels are blocks, which would leave the box at the top of the line, above the words)
-  k4.innerHTML = `<label class="check" style="display:flex;color:var(--text);font-weight:600"><input type="checkbox" ${cfg.picture_4k === true ? "checked" : ""}/> ${t("4K picture")}</label>
-    <div class="muted small" style="margin:4px 0 0">${t("A 4K capture card runs at 4K, and the picture in this app is shown in 4K (also a 4K game window). For playing on this app's picture on a 4K screen. Needs a strong PC; text is read either way.")}</div>`;
-  k4.querySelector("input").addEventListener("change", (e) => { cfg.picture_4k = e.target.checked; save(false); });
-  form.appendChild(k4);
-  const fields = [
-    ["capture_fps", "Frames captured for reading text (per second)", 1, 60, 1, "Full-size frames used for reading text, game pages and saved frames. Also how often the pause menu checks whether its text changed. 12 is plenty; more costs CPU, especially at 4K. From OBS, about 12 is the most it can deliver."],
-    ["preview_fps", "Live preview frame rate (per second)", 5, 60, 5, "Only the picture in this app (small frames, made only while it's visible). Doesn't change how text is read."],
-    ["interval_ms", "How often areas are read (ms)", 16, 1000, 2, "Lower = faster reaction, more CPU."],
-    ["stable_ms", "Wait for text to settle before translating (ms)", 0, 1500, 10, "Avoids translating half-faded lines."],
-    ["clear_after_ms", "Treat the English as gone after (ms)", 50, 3000, 10, "Ignores short OCR blinks. The translation then stays as long as the English was on screen, and switches to the next line as soon as it is ready."],
-  ];
-  // The last three: the game profile's timing unless the player chose their own (Config::timing).
-  const TIMED = ["interval_ms", "stable_ms", "clear_after_ms"];
+  // the core's settings schema (useSchema): the 4K picture (a 4K capture card runs at 4K, and the app's picture is
+  // shown at up to 3840 wide), then the frame rates and the reading's timing
+  for (const it of TIMING_ITEMS.filter((i) => i.kind === "check")) {
+    const k4 = document.createElement("div");
+    k4.className = "field";
+    // (flex: a form's labels are blocks, which would leave the box at the top of the line, above the words)
+    k4.innerHTML = `<label class="check" style="display:flex;color:var(--text);font-weight:600"><input type="checkbox" ${cfg[it.key] === true ? "checked" : ""}/> ${t(it.label)}</label>
+    ${it.help ? `<div class="muted small" style="margin:4px 0 0">${t(it.help)}</div>` : ""}`;
+    k4.querySelector("input").addEventListener("change", (e) => { cfg[it.key] = e.target.checked; save(false); });
+    form.appendChild(k4);
+  }
+  const fields = TIMING_ITEMS.filter((i) => i.kind === "range").map((i) => [i.key, i.label, i.min, i.max, i.step, i.help]);
+  // The timed ones: the game profile's timing unless the player chose their own (Config::timing).
+  const TIMED = TIMING_ITEMS.filter((i) => i.timed).map((i) => i.key);
   const game = activeProfile()?.timing || {};
   const gameHas = TIMED.some((k) => game[k] > 0);
   const inUse = (k) => (cfg.timing_custom === true || !(game[k] > 0) ? cfg[k] : game[k]);
@@ -2061,28 +2011,22 @@ function renderLastSnap() {
   box.querySelector("img").addEventListener("click", () => openSnap(lastSnap));
 }
 
-const GEMINI_MODELS = [
-  ["gemini-nano-banana-2.1", "Nano Banana 2.1 — recommended, about $0.05 a picture"],
-  ["gemini-3-pro-image", "Nano Banana Pro — best text, about $0.13 a picture"],
-  ["gemini-3.1-flash-lite-image", "Nano Banana 2 Lite — fastest, about $0.03 a picture"],
-];
+// The snapshot services beyond the translation services, the ones that read the picture, each one's note and the
+// Gemini models: the core's settings schema (useSchema).
+let SNAP_SERVICES = [];
+let SNAP_READS = [];
+let SNAP_HELP = {};
+let GEMINI_MODELS = [];
 
 function renderSnapForm() {
   const form = $("snap-form");
   const live = ENGINES.find((x) => x.id === cfg.engine);
   const opts = [["", t("Same as live translations ({name})", { name: live ? t(live.name) : cfg.engine })]];
-  for (const e of ENGINES) opts.push([e.id, e.id === "claude" || e.id === "openai" ? t("{name} — reads the picture", { name: t(e.name) }) : t(e.name)]);
-  opts.push(["gemini-image", t("Gemini (Nano Banana) — redraws the picture in the language")]);
-  opts.push(["azure-image", t("Azure image translation — picture in, picture out")]);
+  for (const e of ENGINES) opts.push([e.id, SNAP_READS.includes(e.id) ? t("{name} — reads the picture", { name: t(e.name) }) : t(e.name)]);
+  for (const e of SNAP_SERVICES) opts.push([e.id, t(e.name)]);
   const svc = cfg.snap_service || "";
   const used = svc || cfg.engine;
-  const help = used === "gemini-image"
-    ? t("Google's image model redraws the whole picture with its text in the language: the most natural look. It can change small details (an icon, a number, a car), takes 10–30 s and Google bills about $0.03–0.13 per picture. Needs a Gemini API key from Google AI Studio.")
-    : used === "azure-image"
-    ? t("Azure redraws the picture with the translation. Needs an Azure Translator resource with its own endpoint (https://<name>.cognitiveservices.azure.com) and its key. Billed by Azure per picture.")
-    : used === "claude" || used === "openai"
-      ? t("The picture and the text the app found go to the model in one request: it fixes misread words and translates with the whole screen as context. Uses the key and model from the Translator tab.")
-      : t("Each piece of text is translated on its own, the translation memory first, so the game's words match the subtitles.");
+  const help = t(SNAP_HELP[used] || SNAP_HELP[""] || "");
   form.innerHTML = `
     <div class="field"><label for="snap-service">${t("Service")}</label>
       <select id="snap-service">${opts.map(([v, txt]) => `<option value="${v}" ${v === svc ? "selected" : ""}>${AS.esc(txt)}</option>`).join("")}</select>
@@ -2804,35 +2748,11 @@ const scriptText = (v) => (typeof v === "string" ? v : v ? v[cfg.ui_lang] || v.e
 
 /**
  * What's translated (Game pages): the heading of each group, and the name and note of each switch the core
- * lists for a game (`groups` of page_options: one thing each, none covering another).
+ * lists for a game (`groups` of page_options: one thing each, none covering another): the core's settings
+ * schema (useSchema).
  */
-const CONTENT_GROUPS = {
-  phone: "Phone translations",
-  menus: "Pause menu and map",
-  notices: "Help, instructions and notices",
-  screens: "Other screens",
-};
-const CONTENT_TEXT = {
-  phone_text: ["WhatUp chats", "The phone's chats, translated on a second phone beside it."],
-  phone_bubble: ["Message bubble", "A new message's bubble at the bottom right, translated above it."],
-  pause_home: ["First page and Game page", "The menu's first page (Map, Game, Store, Help…), saving and loading, and their questions."],
-  pause_map: ["Map", "The objective card at the top left of the map."],
-  pause_map_index: ["Map index", "The map's list on the left: Personal, Story, Robberies and the rest."],
-  pause_map_box: ["Map place box", "The box of the place or mission under the cursor, drawn again under it."],
-  pause_map_buttons: ["Map buttons", "The map's buttons at the bottom right: Recenter, 2D view, Add marker and the rest."],
-  pause_brief: ["Brief", "The Brief tab: what was said, help texts and objectives so far."],
-  pause_jason_lucia: ["Jason & Lucia", "The Jason & Lucia tab."],
-  pause_progress: ["Progress and stats", "The Progress tab's cards and the stats pages."],
-  pause_help: ["Help pages", "The Help menu's pages: Basics, Inventory, Vehicles and the rest."],
-  pause_settings: ["Settings pages", "The settings: controls, display, audio and the rest."],
-  pause_tabs: ["Tab names and buttons", "The row of tabs at the top and the buttons at the bottom right of every page."],
-  help: ["Help box", "The help box at the top left."],
-  instructions: ["Instructions", "The instructions under the subtitles."],
-  game_notices: ["Game notices", "The game's notices, like “Controller disconnected”."],
-  wasted: ["Wasted and Busted", "The big “wasted” when you die and “busted” when you're arrested."],
-  mission_failed: ["Mission failed", "The “failed” page when a mission is lost: its reason and buttons."],
-  weapon_wheel: ["Weapon wheel", "The weapon and item wheel: its tabs, the selected item and its stats."],
-};
+let CONTENT_GROUPS = {};
+let CONTENT_TEXT = {};
 
 /** The pages a game's script has and the switches it declares, asked once per game. */
 const pageScripts = {};
@@ -2945,8 +2865,39 @@ function lockControls() {
   $("drag-hint").hidden = on;
 }
 
+/**
+ * The settings menus as the core describes them for every app (settings_schema.rs; the phone apps draw theirs
+ * from it too): the translation services and their settings, a read area's choices and text style, how its
+ * translation comes on screen, the timing, the fps badge, the snapshot services, What's translated's words.
+ */
+function useSchema(sc) {
+  if (!sc) return;
+  const items = (id) => (sc.sections.find((x) => x.id === id) || { items: [] }).items;
+  const pairs = (list) => (list || []).map((o) => [o.value, o.label]);
+  ENGINES = sc.engines.map((e) => ({ id: e.id, name: e.name, badge: e.badge, d: e.about }));
+  ENGINE_ITEMS = items("engine_fields");
+  PLACEMENTS = pairs(sc.placements);
+  TEXT_POS = pairs(sc.text_pos);
+  if (sc.pos_labels?.length === 4) POS_LABELS = { x: sc.pos_labels[0], y: sc.pos_labels[1], w: sc.pos_labels[2], h: sc.pos_labels[3] };
+  FX_ITEMS = items("fx");
+  BUNDLED_FONTS = sc.fonts.map((f) => ({ name: f.name, note: f.note }));
+  STYLE_FIELDS = items("style").map((i) => [i.key, i.label, i.kind, i.min, i.max, i.step]);
+  TIMING_ITEMS = items("timing");
+  FPS_CORNERS = pairs(items("preview").find((i) => i.key === "fps_corner")?.options);
+  SNAP_SERVICES = sc.snap_services;
+  SNAP_READS = sc.snap_reads_picture;
+  SNAP_HELP = sc.snap_help;
+  GEMINI_MODELS = pairs(items("snapshot").find((i) => i.key === "snap_gemini_model")?.options);
+  CONTENT_GROUPS = Object.fromEntries(sc.content_groups.map((g) => [g.id, g.title]));
+  CONTENT_TEXT = Object.fromEntries(Object.entries(sc.content_switches).map(([id, w]) => [id, [w.name, w.about]]));
+}
+
+/** A schema item's conditions (`when`: each `{key, in}` holds) against the settings. */
+const holds = (conds) => (conds || []).every((c) => c.in.some((v) => String(v) === String(cfg[c.key] ?? "")));
+
 (async function init() {
   cfg = await invoke("get_config");
+  useSchema(await invoke("settings_schema").catch((e) => { log({ error: String(e) }); return null; }));
   I18N.setLang(cfg.ui_lang || "en");  const uiSel = $("ui-lang");
   for (const l of I18N.UI_LANGS) uiSel.add(new Option(l.name, l.code));
   uiSel.value = I18N.lang;
