@@ -541,6 +541,8 @@ dialog.part .part-msg { font-size: 13px; color: var(--muted); min-height: 18px; 
 
 /* Game profile: how translations look, each with a zoomed-in preview */
 .looks { display: grid; gap: 12px; }
+.look-sub { margin: -4px 12px 0; }
+.look-sub:has(input:disabled) { opacity: 0.5; cursor: default; }
 .look-opt { display: block; padding: 12px; border-radius: var(--radius); background: var(--panel-2); cursor: pointer; }
 .look-stage { position: relative; aspect-ratio: 16 / 9; margin-top: 10px; border-radius: var(--radius-sm); overflow: hidden;
   background: radial-gradient(120% 90% at 30% 20%, #4a5a6e 0%, #26313f 45%, #12161d 100%); }

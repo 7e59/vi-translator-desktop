@@ -154,7 +154,7 @@ pub fn position_loop(app: AppHandle, cfg: Arc<Mutex<Config>>, shared: Arc<Shared
             let rect = match (visible && !screen_on, client) {
                 // (over the game's text, or riding above its stacked lines: the box goes where the game's
                 // text is, so the window covers the whole picture)
-                (true, Some((_, _, cw, ch))) if c.cover_look() || c.fx(&a.id).rides(&a.id) => Some((0, 0, cw, ch)),
+                (true, Some((_, _, cw, ch))) if c.cover_look() || c.rides(&a.id) => Some((0, 0, cw, ch)),
                 (true, Some((_, _, cw, ch))) => Some(overlay_rect(a, cw, ch)),
                 _ => None,
             };

@@ -59,7 +59,7 @@
         const ox = (geom.win_x || 0) / dpr, oy = (geom.win_y || 0) / dpr;
         // (the window covers the whole picture for these: config "full" in overlay.rs)
         const fx = AS.fxOf(cfg.fx_view || cfg.area_fx, AREA);
-        const whole = !!W && (AS.coverLook(cfg.profile_opts) || fx.ride);
+        const whole = !!W && (AS.coverLook(cfg.profile_opts) || (fx.ride && AS.followLook(cfg.profile_opts)));
         if (!probe.parentNode) wrap.appendChild(probe);
         const ride = W ? AS.ridePlace(area, cfg.areas, cfg.fx_view || cfg.area_fx, cfg.profile_opts, shownAll, seenAll, W, H,
           (f, e) => AS.measureBox(probe, f, cfg.style, cfg.profile_opts, e, k, H, area.w * W)) : null;
