@@ -1300,7 +1300,7 @@ fn read_lines(dir: &str, area_id: &str) -> anyhow::Result<()> {
     let cfg = Config::load(&config_path());
     let area_cfg = cfg.areas.iter().find(|a| a.id == area_id).cloned().ok_or_else(|| anyhow::anyhow!("no area {area_id}"))?;
     let stacks = cfg.fx(area_id).stacks(area_id);
-    let area = if stacks { config::stack_grown(&area_cfg) } else { area_cfg.clone() };
+    let area = if stacks { config::stack_grown(&area_cfg, cfg.tall_stacks()) } else { area_cfg.clone() };
     Ocr::init_thread();
     let ocr = Ocr::new()?;
     let mut files: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png" || x == "jpg") && !p.to_string_lossy().ends_with("_overlay.png")).collect();
