@@ -1342,7 +1342,12 @@ fn read_lines(dir: &str, area_id: &str) -> anyhow::Result<()> {
             println!("   y {mid:4} h {hh:3}  {}", ws.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
         }
         if stacks && !words.is_empty() {
-            words = ocr::bottom_stack(&words, crop.h as f64);
+            // (and a block a place up, read as if line 1 were there: see ocr::lifted_stack)
+            let all = std::mem::take(&mut words);
+            words = ocr::bottom_stack(&all, crop.h as f64);
+            if words.is_empty() {
+                words = ocr::lifted_stack(&all, crop.h as f64);
+            }
         }
         // (as the reading does: the box where it was found last, for 15 s (the frames' times), and then
         // only for the same instruction or one of two lines or more)
