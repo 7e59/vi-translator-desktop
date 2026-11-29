@@ -67,6 +67,8 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      # the app shows this version (without it, a development build shows "dev")
+      VIT_RELEASE: "1"
     steps:
       # (with chiaki-ng and Mbed TLS: the PS5's remote play is built from their sources, ps/build.rs)
       - uses: actions/checkout@v5
