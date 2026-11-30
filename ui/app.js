@@ -42,6 +42,7 @@ function openTab(name) {
   document.body.dataset.tab = name;
   editingChanged();
   if (name === "show" && cfg) { updateLan(); updateTvs(); } // (at once, not at the next 3-second refresh)
+  if (name === "debug" && cfg) { loadRecordings(); updateVideo(); }
   // (the look previews are measured, so drawn once their tab shows: the language or style may have changed)
   if (name === "profile" && cfg) drawLookPreviews($("profile-form"));
 }
@@ -415,6 +416,11 @@ async function loadWindows() {
   for (const w of windows) {
     const full = w.process ? `${w.title}  —  ${w.process}` : w.title;
     add(wg, iso(w.process ? `${short(w.title)}  —  ${short(w.process, 24)}` : short(w.title)), w.title, full);
+  }
+  // (a video or a recording playing from the Debug tab)
+  if (cfg.window_title.startsWith(VIDEO_PREFIX)) {
+    const g = group(t("Debug"));
+    add(g, `🎞 ${iso(short(videoName(cfg.window_title)))}`, cfg.window_title, cfg.window_title.slice(VIDEO_PREFIX.length));
   }
   if (cfg.window_title && !values.includes(cfg.window_title)) {
     sel.insertBefore(opt(t("{title}  (not available now)", { title: iso(short(cfg.window_title)) }), cfg.window_title,
@@ -2192,6 +2198,113 @@ function renderDebug() {
   updateSaver();
 }
 
+// ------------------------------------------------------------------------------------- the Debug tab
+
+// It shows in development builds, and in a release once developer mode is on: Ctrl+Shift+Alt+D turns it
+// on and off (remembered on this PC).
+let devBuild = false;
+const devModeOn = () => { try { return localStorage.getItem("devMode") === "1"; } catch { return false; } };
+function applyDevMode() {
+  const show = devBuild || devModeOn();
+  $("rail-debug").hidden = !show;
+  if (!show && document.body.dataset.tab === "debug") openTab("source");
+  $("dev-mode-note").textContent = devBuild
+    ? t("A development build: the {debug} tab is always here.", { debug: t("Debug") })
+    : devModeOn()
+      ? t("Developer mode is on. Ctrl+Shift+Alt+D turns it off (the {debug} tab goes).", { debug: t("Debug") })
+      : t("Developer mode is off. Ctrl+Shift+Alt+D turns it on.");
+}
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey && e.shiftKey && e.altKey && e.code === "KeyD")) return;
+  e.preventDefault();
+  const on = !devModeOn();
+  try { localStorage.setItem("devMode", on ? "1" : "0"); } catch {}
+  applyDevMode();
+  if (devBuild) return;
+  log({ info: on ? t("Developer mode on: the {debug} tab is in {setup}.", { debug: t("Debug"), setup: t("Setup") }) : t("Developer mode off.") });
+  if (on) { setMode("setup"); openTab("debug"); }
+});
+
+// A video file or a recording (Save frames' folder) as the picture source: "video:<path>", played by the app
+// (video_source.rs) and controlled here. The source before it is remembered to go back to.
+const VIDEO_PREFIX = "video:";
+const videoName = (v) => v.slice(VIDEO_PREFIX.length).split(/[\\/]/).filter(Boolean).pop() || v;
+const fmtTime = (ms) => { const s = ms / 1000; return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`; };
+let vidState = null, vidDragging = false;
+
+function playVideo(path) {
+  if (!path) return;
+  if (!cfg.window_title.startsWith(VIDEO_PREFIX)) {
+    try { localStorage.setItem("videoPrevSource", cfg.window_title); } catch {}
+  }
+  cfg.window_title = VIDEO_PREFIX + path;
+  save(false);
+  loadWindows();
+  updateVideo();
+}
+function stopVideo() {
+  let prev = "";
+  try { prev = localStorage.getItem("videoPrevSource") || ""; } catch {}
+  cfg.window_title = prev.startsWith(VIDEO_PREFIX) ? "" : prev;
+  save(false);
+  loadWindows();
+  updateVideo();
+}
+const vidDo = (cmd) => invoke("video_control", { cmd }).then(updateVideo).catch((e) => log({ error: String(e) }));
+
+async function loadRecordings() {
+  const sel = $("vid-recordings");
+  let recs = [];
+  try { recs = await invoke("list_recordings"); } catch {}
+  sel.innerHTML = recs.length ? "" : `<option value="">${AS.esc(t("No recordings yet (saving frames makes them)"))}</option>`;
+  // (each name isolated: it keeps its own order in a right-to-left list)
+  for (const [name, path, n] of recs) sel.add(new Option(t("{name}  ({n} frames)", { name: `⁨${name}⁩`, n }), path));
+  $("vid-play-rec").disabled = !recs.length;
+}
+
+async function updateVideo() {
+  const on = cfg?.window_title?.startsWith(VIDEO_PREFIX);
+  $("vid-player").hidden = !on;
+  if (!on) { vidState = null; return; }
+  try { vidState = await invoke("video_state"); } catch { return; }
+  const st = vidState;
+  $("vid-name").textContent = videoName(cfg.window_title);
+  $("vid-name").title = cfg.window_title.slice(VIDEO_PREFIX.length);
+  const seek = $("vid-seek");
+  seek.max = Math.max(1, st.dur_ms);
+  if (!vidDragging) seek.value = st.pos_ms;
+  $("vid-pos").textContent = fmtTime(vidDragging ? Number(seek.value) : st.pos_ms);
+  $("vid-dur").textContent = fmtTime(st.dur_ms);
+  $("vid-play").textContent = st.playing ? "❚❚" : "▶";
+  if (document.activeElement !== $("vid-rate")) $("vid-rate").value = String(st.rate);
+  const status = $("vid-status");
+  const size = `⁨${st.w}×${st.h}⁩`;
+  const what = st.kind === "frames"
+    ? (st.playing ? t("Recording · {size}", { size }) : t("Recording · {size} · paused (its text is still read)", { size }))
+    : (st.playing ? t("Video · {size}", { size }) : t("Video · {size} · paused (its text is still read)", { size }));
+  status.textContent = st.error ? st.error : !st.path ? t("Starting…") : what;
+  status.style.color = st.error ? "var(--warn, #b45309)" : "";
+}
+// (while the Debug tab shows: the player's place follows the video)
+setInterval(() => { if (document.body.dataset.tab === "debug" && document.body.dataset.mode === "setup") updateVideo(); }, 200);
+
+$("vid-open-file").addEventListener("click", async () => playVideo(await invoke("pick_video", { folder: false, title: t("Open a video…") }).catch(() => null)));
+$("vid-open-folder").addEventListener("click", async () => playVideo(await invoke("pick_video", { folder: true, title: t("Open a recording…") }).catch(() => null)));
+$("vid-play-rec").addEventListener("click", () => playVideo($("vid-recordings").value));
+$("vid-stop").addEventListener("click", stopVideo);
+$("vid-play").addEventListener("click", () => vidDo({ do: "toggle" }));
+$("vid-prev").addEventListener("click", () => vidDo({ do: "step", frames: -1 }));
+$("vid-next").addEventListener("click", () => vidDo({ do: "step", frames: 1 }));
+$("vid-back5").addEventListener("click", () => vidDo({ do: "seek", ms: Math.max(0, (vidState?.pos_ms || 0) - 5000) }));
+$("vid-fwd5").addEventListener("click", () => vidDo({ do: "seek", ms: (vidState?.pos_ms || 0) + 5000 }));
+$("vid-rate").addEventListener("change", (e) => vidDo({ do: "rate", rate: Number(e.target.value) }));
+$("vid-seek").addEventListener("input", (e) => {
+  vidDragging = true;
+  $("vid-pos").textContent = fmtTime(Number(e.target.value));
+  invoke("video_control", { cmd: { do: "seek", ms: Number(e.target.value) } }).catch(() => {});
+});
+$("vid-seek").addEventListener("change", () => { vidDragging = false; updateVideo(); });
+
 function setSaveFrames(on) {
   cfg.debug_save_frames = on;
   save(false);
@@ -3017,8 +3130,9 @@ const holds = (conds) => (conds || []).every((c) => c.in.some((v) => String(v) =
   updateLan();
   updateTvs();
   invoke("app_version").then((v) => { $("app-version").textContent = v === "dev" ? v : "v" + v; document.title = "VI Translator " + v; }).catch(() => {});
-  // the tools for developing the app: development builds only
-  invoke("dev_build").then((dev) => { $("debug-section").hidden = !dev; }).catch(() => {});
+  // the tools for developing the app: development builds, or a release with developer mode on
+  invoke("dev_build").then((dev) => { devBuild = dev; applyDevMode(); }).catch(() => {});
+  applyDevMode();
   invoke("has_offline").then((has) => {
     if (has) return;
     hasOffline = false;

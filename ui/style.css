@@ -609,3 +609,17 @@ dialog.part .part-msg { font-size: 13px; color: var(--muted); min-height: 18px; 
 /* Xbox: what to set on the console once */
 .xbox-once ul { margin: 6px 0 0; padding-inline-start: 18px; }
 .xbox-once li { margin-top: 3px; }
+
+/* Debug (the tools for developing the app): at the bottom of the rail, and the video player */
+.rail button[hidden] { display: none; }
+.rail .rail-debug { margin-top: auto; }
+.vid-player { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.vid-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vid-player input[type="range"] { width: 100%; }
+.vid-time { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
+.vid-controls { display: flex; gap: 6px; align-items: center; }
+.vid-controls .btn.icon { min-width: 40px; padding-inline: 6px; }
+.vid-controls .vid-play { flex: 1; font-size: 16px; }
+.vid-controls select { width: auto; }
+.rail-group:has(+ .rail-debug[hidden]) { border-bottom: 0; }
+#tab-debug > .row + .row { margin-top: 8px; }
