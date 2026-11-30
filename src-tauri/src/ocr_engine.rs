@@ -32,7 +32,8 @@ pub trait PlatformOcr: Sized {
 
 impl PlatformOcr for Ocr {
     fn new() -> Result<Self> {
-        Ok(Ocr::with_engine(Box::new(engine::Engine::new()?)))
+        // (the game's pages and snapshots: PaddleOCR, once its models are ready — ocr_paddle.rs)
+        Ok(Ocr::with_engine(Box::new(engine::Engine::new()?)).with_pages(Box::new(crate::ocr_paddle::Engine)))
     }
     fn init_thread() {
         engine::Engine::init_thread();

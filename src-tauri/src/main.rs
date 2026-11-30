@@ -15,6 +15,8 @@ mod fonts;
 mod hotkey;
 // the platform's OCR engine, for the core's text reading
 mod ocr_engine;
+// the accurate reader for the game's pages (PaddleOCR)
+mod ocr_paddle;
 mod overlay;
 mod picture_find;
 mod preview_shot;
@@ -186,6 +188,12 @@ fn memory_status(state: tauri::State<AppState>) -> memory::Stats {
 #[tauri::command]
 fn get_phone(state: tauri::State<AppState>) -> Option<serde_json::Value> {
     state.shared.phone.lock().unwrap().clone()
+}
+
+/// The game's buttons bottom right as now translated (the core's engine), for their overlay window when it opens.
+#[tauri::command]
+fn get_buttons(state: tauri::State<AppState>) -> Option<serde_json::Value> {
+    state.shared.buttons.lock().unwrap().clone()
 }
 
 /// What the memory takes a line for, and its translation and where it came from (for checking a
@@ -965,6 +973,11 @@ impl vi_translator_core::Sink for TauriSink {
 /// translation (the core's reader: vi_translator_core::engine).
 fn ocr_loop(app: AppHandle, ctx: engine::Context, shared: Arc<Shared>) {
     Ocr::init_thread();
+    // (the game pages' reader: its models downloaded once, in the background)
+    let app2 = app.clone();
+    ocr_paddle::start(data_dir().join("ocr-models").join("pp-ocrv6-medium"), move |m| {
+        let _ = app2.emit("status-msg", m);
+    });
     let ocr = match Ocr::new() {
         Ok(o) => o,
         Err(e) => {
@@ -1476,6 +1489,15 @@ fn read_chat(dir: &str) -> anyhow::Result<()> {
 fn read_phone(dir: &str) -> anyhow::Result<()> {
     Ocr::init_thread();
     let ocr = Ocr::new()?;
+    // (`--paddle [models folder]`: read with PaddleOCR, as the app does once it's ready)
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--paddle") {
+        let dir = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| data_dir().join("ocr-models").join("pp-ocrv6-medium"));
+        ocr_paddle::start(dir, |m| eprintln!("{m}"));
+        if !ocr_paddle::wait() {
+            anyhow::bail!("PaddleOCR isn't available");
+        }
+    }
     let mut files: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png" || x == "jpg") && !p.to_string_lossy().ends_with("_overlay.png")).collect();
     files.sort();
     // (as the reading does: steady from one frame to the next, by the frames' times)
@@ -1497,11 +1519,12 @@ fn read_phone(dir: &str) -> anyhow::Result<()> {
                 continue;
             };
             let found = t.elapsed().as_millis();
-            let lines = ocr.lines_with(&shot.crop, vi_translator_core::ocr::Prep::Brightest)?;
-            let (title, items) = pr::page(lines, shot.col, shot.bottom, &|l| shot.tint(l), &|l| shot.ink(l));
+            let lines = ocr.pages().lines_with(&shot.crop, vi_translator_core::ocr::Prep::Brightest)?;
+            let (title, items) = pr::page(lines, shot.col, shot.bottom, &|l| shot.tint(l), &|l| shot.ink(l), &|l| shot.white_on_blue(l), &|h, b| shot.art(h, b));
             println!("{name}: found in {found} ms, read in {} ms | title {title:?}", t.elapsed().as_millis() - found);
             for it in items {
-                println!("   {:5} {:8} {:7} | {}", it.k, it.from, it.color, it.en);
+                let em: String = it.emojis.iter().map(|(_, ch)| ch.unwrap_or("[?]")).collect();
+                println!("   {:5} {:8} {:7} | {}{}", it.k, it.from, it.color, it.en, if em.is_empty() { String::new() } else { format!("  {em}") });
             }
             continue;
         }
@@ -1768,6 +1791,14 @@ fn main() {
         let run = || -> anyhow::Result<()> {
             Ocr::init_thread();
             let ocr = Ocr::new()?;
+            // (`--paddle [models folder]`: the pages read with PaddleOCR, as the app does once it's ready)
+            if let Some(i) = args.iter().position(|a| a == "--paddle") {
+                let dir = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| data_dir().join("ocr-models").join("pp-ocrv6-medium"));
+                ocr_paddle::start(dir, |m| eprintln!("{m}"));
+                if !ocr_paddle::wait() {
+                    anyhow::bail!("PaddleOCR isn't available");
+                }
+            }
             let game = opt("--game").unwrap_or_else(|| Config::load(&config_path()).game());
             // (the language in use, for a script's own words: `--lang xx` to try another)
             screens::use_words_for(&game, &opt("--lang").unwrap_or_else(|| Config::load(&config_path()).target_lang));
@@ -1984,7 +2015,7 @@ fn main() {
         .plugin(hotkey::plugin())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { cfg: cfg.clone(), shared: shared.clone(), saver: saver.clone(), memory: memory.clone(), update: update.clone() })
-        .invoke_handler(tauri::generate_handler![app_version, dev_build, dev_report, has_offline, memory_line, memory_probe, get_phone, update_status, install_update, lan_info, open_lan_page, find_tvs, connect_tv, list_tvs, set_tv_on, remove_tv, list_langs, list_sources, window_still, find_picture, vcam_status, sound_inputs, sound_status, set_snap_hotkey, back_to_game, get_config, save_config, page_options, settings_schema, list_windows, list_screens, list_fonts, get_screen, frame_saver_status, open_frames_folder, save_preview, open_previews_folder, take_snapshot, save_snapshot_render, open_snapshots_folder, perf_status, memory_status, memory_clear, open_xbox, ps5_status, ps5_sign_in, ps5_browser_sign_in, ps5_login_url, ps5_sign_in_address, ps5_set_account, ps5_wake, ps5_set_sound, ps5_sign_out, ps5_find, ps5_link, ps5_forget, ps5_login_pin, xbox_status, xbox_sign_in, xbox_cancel_sign_in, xbox_open_link, xbox_sign_out, xbox_consoles, xbox_choose, xbox_forget_console, xbox_set_sound, xbox_set_controllers, video_state, video_control, list_recordings, pick_video])
+        .invoke_handler(tauri::generate_handler![app_version, dev_build, dev_report, has_offline, memory_line, memory_probe, get_phone, get_buttons, update_status, install_update, lan_info, open_lan_page, find_tvs, connect_tv, list_tvs, set_tv_on, remove_tv, list_langs, list_sources, window_still, find_picture, vcam_status, sound_inputs, sound_status, set_snap_hotkey, back_to_game, get_config, save_config, page_options, settings_schema, list_windows, list_screens, list_fonts, get_screen, frame_saver_status, open_frames_folder, save_preview, open_previews_folder, take_snapshot, save_snapshot_render, open_snapshots_folder, perf_status, memory_status, memory_clear, open_xbox, ps5_status, ps5_sign_in, ps5_browser_sign_in, ps5_login_url, ps5_sign_in_address, ps5_set_account, ps5_wake, ps5_set_sound, ps5_sign_out, ps5_find, ps5_link, ps5_forget, ps5_login_pin, xbox_status, xbox_sign_in, xbox_cancel_sign_in, xbox_open_link, xbox_sign_out, xbox_consoles, xbox_choose, xbox_forget_console, xbox_set_sound, xbox_set_controllers, video_state, video_control, list_recordings, pick_video])
         .setup(move |app| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title(&format!("VI Translator {}", shown_version()));

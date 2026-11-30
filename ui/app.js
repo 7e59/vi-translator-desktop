@@ -189,17 +189,25 @@ function drawLayer() {
   const overlays = cfg.overlays_enabled !== false;
   // The profile page replaces the normal subtitles while it is up, exactly like the real overlay.
   AS.renderScreen(sl, overlays ? screen.layout : null, screen.reason, cfg.profile_opts);
-  if (screen.layout) {
-    for (const a of cfg.areas) layer.appendChild(areaBox(a));
-    return;
-  }
-  const k = shown.h / 1080;
+  // (the phone's bubbles, a page up or not — a chat with a map pin picked shows the game's button bar, a page)
   if (overlays && phoneNow) {
     const ph = document.createElement("div");
     Object.assign(ph.style, { position: "absolute", left: "0", top: "0", width: `${shown.w}px`, height: `${shown.h}px`, pointerEvents: "none" });
     layer.appendChild(ph);
     AS.renderPhone(ph, phoneNow);
   }
+  // (the game's buttons bottom right, translated: beside whatever else is up)
+  if (overlays && buttonsNow) {
+    const bt = document.createElement("div");
+    Object.assign(bt.style, { position: "absolute", left: "0", top: "0", width: `${shown.w}px`, height: `${shown.h}px`, pointerEvents: "none" });
+    layer.appendChild(bt);
+    AS.renderButtons(bt, buttonsNow, cfg.profile_opts);
+  }
+  if (screen.layout) {
+    for (const a of cfg.areas) layer.appendChild(areaBox(a));
+    return;
+  }
+  const k = shown.h / 1080;
   // Every area's translation now shown, for the ones that ride above stacked lines (AS.ridePlace),
   // and a hidden box to measure them in.
   const shownNow = {};
@@ -2706,6 +2714,9 @@ listen("config", (e) => {
 // GTA VI's phone held up: its translations beside it, on the picture here too
 let phoneNow = null;
 listen("phone", (e) => { phoneNow = e.payload; drawLayer(); });
+// the game's buttons bottom right, translated
+let buttonsNow = null;
+listen("buttons", (e) => { buttonsNow = e.payload; drawLayer(); });
 listen("screen", (e) => {
   const was = !!screen.layout;
   screen.layout = e.payload;
