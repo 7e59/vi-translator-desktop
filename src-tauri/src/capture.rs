@@ -503,6 +503,7 @@ pub fn run_manager(shared: Arc<Shared>, cfg: Arc<Mutex<Config>>) {
     let mut obs: Option<(String, crate::obs::ObsCapture)> = None;
     let mut ps5: Option<crate::ps5::Ps5Capture> = None;
     let mut xbox: Option<crate::xbox_native::XboxCapture> = None;
+    let mut video: Option<(String, crate::video_source::VideoCapture)> = None;
     #[cfg(target_os = "macos")]
     let (mut awake, mut pictured) = (None, (0u64, None::<Instant>));
     loop {
@@ -526,7 +527,7 @@ pub fn run_manager(shared: Arc<Shared>, cfg: Arc<Mutex<Config>>) {
         }
         let screen = want.strip_prefix(SCREEN_PREFIX).map(str::to_string);
         let is_window = !want.starts_with(crate::obs::PREFIX) && !want.starts_with(crate::device::PREFIX) && !want.starts_with(crate::ps5::PREFIX)
-            && !want.starts_with(crate::xbox_native::PREFIX);
+            && !want.starts_with(crate::xbox_native::PREFIX) && !want.starts_with(crate::video_source::PREFIX);
         shared.reading_screen.store(screen.is_some(), Ordering::Relaxed);
         // (a part of the picture only for a window or a screen: a card's or OBS's picture is the game already)
         *shared.source_crop.lock().unwrap() = if is_window { source_crop } else { None };
@@ -544,6 +545,38 @@ pub fn run_manager(shared: Arc<Shared>, cfg: Arc<Mutex<Config>>) {
             shared.overlay_hwnd.store(find_window(&overlay_window).unwrap_or(0), Ordering::Relaxed);
             *shared.overlay_screen.lock().unwrap() = None;
             *shared.overlay_crop.lock().unwrap() = overlay_crop;
+        }
+        // Debugging: a video file or a saved recording ("video:<path>"), played from the Debug tab
+        if let Some(path) = want.strip_prefix(crate::video_source::PREFIX) {
+            if let Some((_, c)) = active.take() {
+                let _ = c.stop();
+            }
+            if let Some((_, d)) = device.take() {
+                d.stop();
+            }
+            if let Some((_, o)) = obs.take() {
+                o.stop();
+            }
+            if let Some(p) = ps5.take() {
+                p.stop();
+            }
+            if let Some(x) = xbox.take() {
+                x.stop();
+            }
+            if video.as_ref().is_none_or(|(k, v)| *k != path || v.is_finished()) {
+                if let Some((_, v)) = video.take() {
+                    v.stop();
+                }
+                shared.hwnd.store(0, Ordering::Relaxed); // no window: the Arabic goes to the preview / OBS / the TV
+                *shared.frame.lock().unwrap() = None;
+                video = Some((path.to_string(), crate::video_source::start(path.to_string(), shared.clone())));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        if let Some((_, v)) = video.take() {
+            v.stop();
+            *shared.frame.lock().unwrap() = None;
         }
         // An OBS source ("obs:<name>"): OBS hands us snapshots of it
         if let Some(name) = want.strip_prefix(crate::obs::PREFIX) {
