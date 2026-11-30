@@ -35,12 +35,19 @@
       // The "__phone" window covers the whole game and draws the phone's translations beside it.
       const PHONE = AREA === "__phone";
       let phone = null;
+      // The "__buttons" window covers the whole game and draws its buttons bottom right, translated.
+      const BUTTONS = AREA === "__buttons";
+      let buttons = null;
       let layout = null;
 
       function draw() {
         if (!cfg) return;
         if (PHONE) {
           AS.renderPhone(wrap, phone);
+          return;
+        }
+        if (BUTTONS) {
+          AS.renderButtons(wrap, buttons, cfg.profile_opts);
           return;
         }
         if (SCREEN) {
@@ -91,6 +98,10 @@
       if (PHONE) {
         invoke("get_phone").then((p) => { phone = p; draw(); }).catch(() => {});
         listen("phone", (e) => { phone = e.payload; draw(); });
+      }
+      if (BUTTONS) {
+        invoke("get_buttons").then((b) => { buttons = b; draw(); }).catch(() => {});
+        listen("buttons", (e) => { buttons = e.payload; draw(); });
       }
       listen("cover", (e) => {
         if (e.payload.cover) seenAll[e.payload.area] = e.payload.cover; else delete seenAll[e.payload.area];
