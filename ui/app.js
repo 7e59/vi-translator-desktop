@@ -3007,9 +3007,12 @@ async function renderPages() {
     if (script.options.some((opt) => opt.id === el.dataset.more && opt.replaces)) renderPages();
   }));
   f.querySelectorAll("[data-switch]").forEach((el) => el.addEventListener("change", () => {
-    setSwitch(switches.find((g) => g.id === el.dataset.switch), el.checked);
+    const g = switches.find((x) => x.id === el.dataset.switch);
+    setSwitch(g, el.checked);
     renderAreas();
     save();
+    // (a switch that replaces others, "Brief text only": their boxes drawn again, off or back as they were)
+    if (g.pages.some((id) => script.options.some((opt) => opt.id === id && opt.replaces))) renderPages();
   }));
   // (the subtitles' lines stacked up high, read up from their bottom line: the core's tall_stacks, on
   // unless set; off, only the subtitles area's own height. Saved with the profile's page switches)
