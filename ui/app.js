@@ -2,8 +2,6 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
-// The game profile's switch "Read taller subtitle stacks" (the core's config.rs TALL), with its page switches.
-const TALL = "subtitle_tall";
 let cfg = null;
 let frameSize = { w: 0, h: 0 }; // captured window size (physical px)
 let shown = { w: 0, h: 0 }; // preview image size on screen (CSS px)
@@ -2990,7 +2988,6 @@ async function renderPages() {
       <div style="font-weight:600">${t("What's translated")}</div>
       <label class="check" style="margin-top:10px"><input type="checkbox" checked disabled data-keep/> ${t("Dialogue and subtitles")}</label>
       <p class="muted small" style="margin:2px 0 0">${t("Always translated.")}</p>
-      <label class="check look-sub"><input type="checkbox" id="pf-tall" data-keep ${o.more?.[TALL] !== false ? "checked" : ""}/> ${t("Read taller subtitle stacks")}</label>
       ${headings.map((h) => `
       <div style="font-weight:600;margin-top:16px">${t(CONTENT_GROUPS[h])}</div>
       ${switches.filter((g) => g.group === h).map((g) => `
@@ -3025,14 +3022,6 @@ async function renderPages() {
     // (a switch that replaces others, "Brief text only": their boxes drawn again, off or back as they were)
     if (g.pages.some((id) => script.options.some((opt) => opt.id === id && opt.replaces))) renderPages();
   }));
-  // (the subtitles' lines stacked up high, read up from their bottom line: the core's tall_stacks, on
-  // unless set; off, only the subtitles area's own height. Saved with the profile's page switches)
-  $("pf-tall")?.addEventListener("change", (e) => {
-    o.more = o.more || {};
-    o.more[TALL] = e.target.checked;
-    setShown("page", TALL, e.target.checked);
-    save();
-  });
   if ($("pf-dialogue-only")) $("pf-dialogue-only").addEventListener("click", () => {
     for (const g of switches) setSwitch(g, false);
     for (const opt of script.options) { o.more[opt.id] = false; setShown("page", opt.id, false); }
