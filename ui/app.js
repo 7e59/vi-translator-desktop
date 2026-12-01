@@ -194,6 +194,13 @@ function drawLayer() {
     layer.appendChild(ph);
     AS.renderPhone(ph, phoneNow);
   }
+  // (GTA VI's help box, top left: its translation right under it)
+  if (overlays && helpNow && !screen.layout) {
+    const hp = document.createElement("div");
+    Object.assign(hp.style, { position: "absolute", left: "0", top: "0", width: `${shown.w}px`, height: `${shown.h}px`, pointerEvents: "none" });
+    layer.appendChild(hp);
+    AS.renderHelp(hp, helpNow);
+  }
   // (the game's buttons bottom right, translated: beside whatever else is up)
   if (overlays && buttonsNow) {
     const bt = document.createElement("div");
@@ -202,7 +209,7 @@ function drawLayer() {
     AS.renderButtons(bt, buttonsNow, cfg.profile_opts);
   }
   if (screen.layout) {
-    for (const a of cfg.areas) layer.appendChild(areaBox(a));
+    for (const a of cfg.areas) if (!a.unlisted) layer.appendChild(areaBox(a));
     return;
   }
   const k = shown.h / 1080;
@@ -215,6 +222,8 @@ function drawLayer() {
   const probe = document.createElement("div");
   layer.appendChild(probe);
   for (const a of cfg.areas) {
+    // (a part of the game the app reads by itself, GTA VI's help box: its translation shown, but no region to edit)
+    if (a.unlisted && !(a.enabled && overlays && (shownNow[a.id] || lastSeen[a.id]))) continue;
     const px = { x: a.x * shown.w, y: a.y * shown.h, w: a.w * shown.w, h: a.h * shown.h };
     // Arabic region (same placement maths as the real overlay). Drag it to place the Arabic anywhere.
     if (a.enabled) {
@@ -241,12 +250,14 @@ function drawLayer() {
         AS.renderBox(box, segs, L.style, k, a.font_scale, L.placement, L.area, 0);
         if (AS.atText(L.placement)) AS.placeAtText(box, L.placement, null, 0, shown.w, shown.h, r.x, r.y, px.w, px.h, null);
       }
-      band.insertAdjacentHTML("beforeend", `<div class="tag">${AS.esc(t("Translation · {name}", { name: a.name }))}</div>`);
-      addHandles(band, a, "out");
-      band.addEventListener("mousedown", (e) => startDrag(e, a, "move", "out"));
+      if (!a.unlisted) {
+        band.insertAdjacentHTML("beforeend", `<div class="tag">${AS.esc(t("Translation · {name}", { name: a.name }))}</div>`);
+        addHandles(band, a, "out");
+        band.addEventListener("mousedown", (e) => startDrag(e, a, "move", "out"));
+      }
       layer.appendChild(band);
     }
-    layer.appendChild(areaBox(a));
+    if (!a.unlisted) layer.appendChild(areaBox(a));
   }
 }
 
@@ -1539,7 +1550,8 @@ function bindFx(c, a) {
 function renderAreas() {
   const list = $("area-list");
   list.innerHTML = "";
-  for (const a of cfg.areas) {
+  // (not the game's parts the app reads by itself, GTA VI's help box: switched in Game pages)
+  for (const a of cfg.areas.filter((x) => !x.unlisted)) {
     const c = document.createElement("div");
     c.className = `card${a.id === selected ? " selected" : ""}`;
     c.dataset.id = a.id;
@@ -2235,8 +2247,25 @@ document.addEventListener("keydown", (e) => {
 // (video_source.rs) and controlled here. The source before it is remembered to go back to.
 const VIDEO_PREFIX = "video:";
 const videoName = (v) => v.slice(VIDEO_PREFIX.length).split(/[\\/]/).filter(Boolean).pop() || v;
-const fmtTime = (ms) => { const s = ms / 1000; return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`; };
+// (h:mm:ss.s — a long recording runs for hours: "3:57:10.0", not "237:10.0")
+const fmtTime = (ms) => {
+  const s = Math.max(0, ms) / 1000;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  const sec = (s % 60).toFixed(1).padStart(4, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
 let vidState = null, vidDragging = false;
+// (where the player was just sent: shown until the video gets there — the player still told the old place until
+// the new picture came, and the control jumped back for a moment)
+let vidSeek = null;
+function seekTo(ms) {
+  const max = vidState?.dur_ms || Infinity;
+  ms = Math.min(Math.max(0, ms), max);
+  vidSeek = { ms, at: performance.now() };
+  $("vid-seek").value = ms;
+  $("vid-pos").textContent = fmtTime(ms);
+  return invoke("video_control", { cmd: { do: "seek", ms } }).catch((e) => log({ error: String(e) }));
+}
 
 function playVideo(path) {
   if (!path) return;
@@ -2278,8 +2307,11 @@ async function updateVideo() {
   $("vid-name").title = cfg.window_title.slice(VIDEO_PREFIX.length);
   const seek = $("vid-seek");
   seek.max = Math.max(1, st.dur_ms);
-  if (!vidDragging) seek.value = st.pos_ms;
-  $("vid-pos").textContent = fmtTime(vidDragging ? Number(seek.value) : st.pos_ms);
+  // (a seek on its way: its place kept until the video reaches it, two seconds at the most)
+  if (vidSeek && (Math.abs(st.pos_ms - vidSeek.ms) < 1500 || performance.now() - vidSeek.at > 2000)) vidSeek = null;
+  const pos = vidDragging ? Number(seek.value) : vidSeek ? vidSeek.ms : st.pos_ms;
+  if (!vidDragging) seek.value = pos;
+  $("vid-pos").textContent = fmtTime(pos);
   $("vid-dur").textContent = fmtTime(st.dur_ms);
   $("vid-play").textContent = st.playing ? "❚❚" : "▶";
   if (document.activeElement !== $("vid-rate")) $("vid-rate").value = String(st.rate);
@@ -2301,15 +2333,25 @@ $("vid-stop").addEventListener("click", stopVideo);
 $("vid-play").addEventListener("click", () => vidDo({ do: "toggle" }));
 $("vid-prev").addEventListener("click", () => vidDo({ do: "step", frames: -1 }));
 $("vid-next").addEventListener("click", () => vidDo({ do: "step", frames: 1 }));
-$("vid-back5").addEventListener("click", () => vidDo({ do: "seek", ms: Math.max(0, (vidState?.pos_ms || 0) - 5000) }));
-$("vid-fwd5").addEventListener("click", () => vidDo({ do: "seek", ms: (vidState?.pos_ms || 0) + 5000 }));
+// (from where it was last sent, while a seek is on its way: pressed again, it goes on from there)
+const vidPos = () => (vidSeek ? vidSeek.ms : vidState?.pos_ms || 0);
+$("vid-back5").addEventListener("click", () => seekTo(vidPos() - 5000));
+$("vid-fwd5").addEventListener("click", () => seekTo(vidPos() + 5000));
+// ← / → : 5 seconds back or on, while the player shows (not while typing in a field)
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if ($("vid-player").hidden || document.body.dataset.tab !== "debug") return;
+  const el = document.activeElement;
+  if (el && el !== $("vid-seek") && (el.tagName === "TEXTAREA" || el.isContentEditable || (el.tagName === "INPUT" && el.type !== "range" && el.type !== "checkbox") || el.tagName === "SELECT")) return;
+  e.preventDefault();
+  seekTo(vidPos() + (e.key === "ArrowRight" ? 5000 : -5000));
+});
 $("vid-rate").addEventListener("change", (e) => vidDo({ do: "rate", rate: Number(e.target.value) }));
 $("vid-seek").addEventListener("input", (e) => {
   vidDragging = true;
-  $("vid-pos").textContent = fmtTime(Number(e.target.value));
-  invoke("video_control", { cmd: { do: "seek", ms: Number(e.target.value) } }).catch(() => {});
+  seekTo(Number(e.target.value));
 });
-$("vid-seek").addEventListener("change", () => { vidDragging = false; updateVideo(); });
+$("vid-seek").addEventListener("change", (e) => { vidDragging = false; seekTo(Number(e.target.value)); });
 
 function setSaveFrames(on) {
   cfg.debug_save_frames = on;
@@ -2711,6 +2753,8 @@ listen("config", (e) => {
 });
 // GTA VI's phone held up: its translations beside it, on the picture here too
 let phoneNow = null;
+let helpNow = null;
+listen("help", (e) => { helpNow = e.payload; drawLayer(); });
 listen("phone", (e) => { phoneNow = e.payload; drawLayer(); });
 // the game's buttons bottom right, translated
 let buttonsNow = null;
