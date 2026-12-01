@@ -1573,6 +1573,7 @@ function renderAreas() {
         <select class="bgm grow">${[["", "Its text style's box"], ["none", "None — outlined text, like game subtitles"], ["game", "Game-style dark box"]]
           .map(([v, txt]) => `<option value="${v}" ${(a.background || "") === v ? "selected" : ""}>${t(txt)}</option>`).join("")}</select>
       </div>
+      ${readerField(["area:" + a.id])}
       <label class="check"><input type="checkbox" class="ms" ${a.match_size !== false ? "checked" : ""}/> ${t("Match the game's text size")}</label>
       <label class="check"><input type="checkbox" class="co" ${a.centered_only ? "checked" : ""}/> ${t("Only text centred in the picture (subtitles)")}</label>
       ${fxFields(a)}
@@ -1601,6 +1602,7 @@ function renderAreas() {
     c.addEventListener("mousedown", () => { if (selected !== a.id) { selected = a.id; highlightCards(); drawLayer(); } });
     c.querySelector(".en").addEventListener("change", (e) => { a.enabled = e.target.checked; setShown("area", a.id, a.enabled); renderPages(); save(); });
     c.querySelector(".nm").addEventListener("input", (e) => { a.name = e.target.value; save(); });
+    bindReaders(c);
     c.querySelector(".pl").addEventListener("change", (e) => {
       if (e.target.value === "custom") toCustom(a); // start the custom region where the Arabic is now
       else a.placement = e.target.value;
@@ -1877,10 +1879,42 @@ function renderTiming() {
 // setting it starts with changes (stream.rs).
 let STREAM_ITEMS = [];
 function renderStreaming() {
-  const form = $("stream-form");
+  renderItems("stream-form", STREAM_ITEMS);
+}
+
+// Each read area's and game page's text reader, chosen on its own item (the core's settings schema: `readers`, its
+// label, choices and what's read with PaddleOCR unless chosen; config.json's `readers`). None: this build has only
+// the system's reader.
+let READERS = null;
+
+/** What reads [key] ("area:<id>", "page:<switch id>", "chat", "bubble"): the player's choice, else the app's. */
+const readerOf = (key) => cfg.readers?.[key] || (READERS?.paddle_by_default.includes(key) ? "paddle" : "system");
+
+/** The text reader's choice for the things [keys] (one item: an area, a game page switch), as a field. */
+function readerField(keys) {
+  if (!READERS || !keys.length) return "";
+  const cur = readerOf(keys[0]);
+  return `<div class="row field inline-label reader-field">
+        <label>${t(READERS.label)}</label>
+        <select class="grow" data-keep data-reader="${AS.esc(keys.join("|"))}">${READERS.options.map((o) => `<option value="${o.value}" ${o.value === cur ? "selected" : ""}>${t(o.label)}</option>`).join("")}</select>
+      </div>`;
+}
+
+/** The text reader fields in [root]: a choice is saved for each of its item's things. */
+function bindReaders(root) {
+  root.querySelectorAll("[data-reader]").forEach((el) => el.addEventListener("change", () => {
+    cfg.readers = cfg.readers || {};
+    for (const k of el.dataset.reader.split("|")) cfg.readers[k] = el.value;
+    save(false);
+  }));
+}
+
+/** A settings schema section's check and select items, drawn into the form with id [formId]. */
+function renderItems(formId, list) {
+  const form = $(formId);
   if (!form) return;
   form.innerHTML = "";
-  for (const it of STREAM_ITEMS) {
+  for (const it of list) {
     const f = document.createElement("div");
     f.className = "field";
     const help = it.help ? `<div class="muted small" style="margin:4px 0 0">${t(it.help)}</div>` : "";
@@ -1888,7 +1922,8 @@ function renderStreaming() {
       f.innerHTML = `<label class="check" style="display:flex;color:var(--text);font-weight:600"><input type="checkbox" ${(cfg[it.key] ?? it.default) === true ? "checked" : ""}/> ${t(it.label)}</label>${help}`;
       f.querySelector("input").addEventListener("change", (e) => { cfg[it.key] = e.target.checked; save(false); });
     } else if (it.kind === "select") {
-      const cur = String(cfg[it.key] ?? it.default);
+      // (an empty choice is the app's default: the text readers' "")
+      const cur = String(cfg[it.key] === "" ? it.default : (cfg[it.key] ?? it.default));
       f.innerHTML = `<label>${t(it.label)}</label><select>${(it.options || []).map((o) => `<option value="${o.value}" ${String(o.value) === cur ? "selected" : ""}>${t(o.label)}</option>`).join("")}</select>${help}`;
       f.querySelector("select").addEventListener("change", (e) => {
         // (the numbers stay numbers in config.json)
@@ -3027,6 +3062,9 @@ async function renderPages() {
     for (const id of g.pages) { o.more[id] = on; setShown("page", id, on); }
   };
   const headings = Object.keys(CONTENT_GROUPS).filter((id) => switches.some((g) => g.group === id));
+  // (what a switch's text reader is for: its pages, its read areas, or the phone's chats or message bubble)
+  const switchReaders = (g) => g.setting === "phone_text" ? ["chat"] : g.setting === "phone_bubble" ? ["bubble"] : g.setting ? []
+    : [...g.areas.map((id) => "area:" + id), ...g.pages.map((id) => "page:" + id)];
   const content = switches.length ? `
     <div class="card">
       <div style="font-weight:600">${t("What's translated")}</div>
@@ -3036,7 +3074,8 @@ async function renderPages() {
       <div style="font-weight:600;margin-top:16px">${t(CONTENT_GROUPS[h])}</div>
       ${switches.filter((g) => g.group === h).map((g) => `
       <label class="check" style="margin-top:8px"><input type="checkbox" data-switch="${AS.esc(g.id)}" data-keep ${switchReplaced(g) ? "disabled" : switchOn(g) ? "checked" : ""}/> ${t(CONTENT_TEXT[g.id][0])}</label>
-      <p class="muted small" style="margin:2px 0 0">${t(CONTENT_TEXT[g.id][1])}</p>`).join("")}`).join("")}
+      <p class="muted small" style="margin:2px 0 0">${t(CONTENT_TEXT[g.id][1])}</p>
+      ${readerField(switchReaders(g))}`).join("")}`).join("")}
       <button class="btn" id="pf-dialogue-only" data-keep style="margin-top:12px">${t("Dialogue only")}</button>
       <p class="muted small" style="margin:6px 0 0">${t("Turns off everything here except the dialogue and subtitles.")}</p>
     </div>` : "";
@@ -3045,12 +3084,14 @@ async function renderPages() {
     <div class="card">
       <label class="check" style="font-weight:600"><input type="checkbox" data-more="${AS.esc(opt.id)}" ${isReplaced(opt.id) ? "disabled" : isOn(opt) ? "checked" : ""}/> ${AS.esc(scriptText(opt.name) || opt.id)}</label>
       ${scriptText(opt.about) ? `<p class="muted small" style="margin:6px 0 0">${AS.esc(scriptText(opt.about))}</p>` : ""}
+      ${readerField(["page:" + opt.id])}
     </div>`).join("");
   f.innerHTML = content + declared + `
     <div class="card">
       <div class="field"><label>${t("Title font")}</label><select id="pf-title">${fontOptions(o.title_font)}</select></div>
       <div class="field" style="margin-top:10px"><label>${t("Reason and button font")}</label><select id="pf-text">${fontOptions(o.text_font)}</select></div>
     </div>`;
+  bindReaders(f);
   f.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("change", () => {
     o.more[el.dataset.more] = el.checked;
     setShown("page", el.dataset.more, el.checked);
@@ -3095,7 +3136,7 @@ function applyTheme() {
 function lockControls() {
   const on = locked();
   document.querySelectorAll("#tab-areas, #tab-pages").forEach((tab) =>
-    tab.querySelectorAll("input:not(.en):not([data-more]):not([data-keep]), select:not([data-more]), textarea, button:not([data-copy]):not([data-keep])").forEach((el) => { el.disabled = on || el.dataset.matched === "1"; }));
+    tab.querySelectorAll("input:not(.en):not([data-more]):not([data-keep]), select:not([data-more]):not([data-keep]), textarea, button:not([data-copy]):not([data-keep])").forEach((el) => { el.disabled = on || el.dataset.matched === "1"; }));
   $("add-area").disabled = on;
   // (its boxes can't be moved or resized, so the hint about doing that is gone too)
   $("drag-hint").hidden = on;
@@ -3120,6 +3161,7 @@ function useSchema(sc) {
   STYLE_FIELDS = items("style").map((i) => [i.key, i.label, i.kind, i.min, i.max, i.step]);
   TIMING_ITEMS = items("timing");
   STREAM_ITEMS = items("streaming");
+  READERS = sc.readers || null;
   FPS_CORNERS = pairs(items("preview").find((i) => i.key === "fps_corner")?.options);
   SNAP_SERVICES = sc.snap_services;
   SNAP_READS = sc.snap_reads_picture;
