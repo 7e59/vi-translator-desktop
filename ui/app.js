@@ -1574,11 +1574,10 @@ function renderAreas() {
           .map(([v, txt]) => `<option value="${v}" ${(a.background || "") === v ? "selected" : ""}>${t(txt)}</option>`).join("")}</select>
       </div>
       ${readerField(["area:" + a.id])}
-      <label class="check"><input type="checkbox" class="ms" ${a.match_size !== false ? "checked" : ""}/> ${t("Match the game's text size")}</label>
       <label class="check"><input type="checkbox" class="co" ${a.centered_only ? "checked" : ""}/> ${t("Only text centred in the picture (subtitles)")}</label>
       ${fxFields(a)}
       <div class="row field inline-label">
-        <label>${a.match_size !== false ? t("Fine-tune") : t("Text size")}</label>
+        <label class="fsl">${a.match_size !== false ? t("Fine-tune") : t("Text size")}</label>
         <input type="range" class="fs" ${rangeAttrs(a.font_scale, 0.5, 2, 0.05)} />
         <span class="val fsv">${Math.round(a.font_scale * 100)}%</span>
       </div>
@@ -1621,7 +1620,6 @@ function renderAreas() {
     const det = c.querySelector(".area-style");
     det.addEventListener("toggle", () => { if (det.open) styleOpen.add(a.id); else styleOpen.delete(a.id); });
     renderStyleForm(det.querySelector(".form"), a);
-    c.querySelector(".ms").addEventListener("change", (e) => { a.match_size = e.target.checked; renderAreas(); save(); });
     c.querySelector(".co").addEventListener("change", (e) => { a.centered_only = e.target.checked; save(); });
     bindFx(c, a);
     const ff = c.querySelector(".ff");
@@ -1742,16 +1740,29 @@ function renderStyleForm(form, a) {
       f.innerHTML = `<label>${t(label)}</label><div class="inline"><input type="range" ${rangeAttrs(s[key], min, max, step)} />
         <input type="number" min="${min}" max="${max}" step="${step}" value="${AS.esc(s[key])}" style="width:72px" /><span class="val" style="min-width:18px">px</span></div>`;
       const [range, num] = f.querySelectorAll("input");
-      // the text size, while the area matches the game's: the game's size is used (its Fine-tune
-      // changes it), so this one is greyed out and says so
-      if (key === "font_size" && a.match_size !== false) {
-        range.disabled = num.disabled = true;
-        range.dataset.matched = num.dataset.matched = "1"; // (lockControls keeps them off)
-        f.style.opacity = "0.55";
-        f.insertAdjacentHTML("beforeend", `<div class="muted small" style="margin:4px 0 0">${t("Follows the game's text size. Change it with Fine-tune above, or untick “Match the game's text size”.")}</div>`);
+      // the text size: "Match the game's text size" just above it, and a size picked here unticks it (the size
+      // picked is the one used from then on)
+      let unmatch = () => {};
+      if (key === "font_size") {
+        const ms = document.createElement("label");
+        ms.className = "check";
+        ms.innerHTML = `<input type="checkbox" class="ms" ${a.match_size !== false ? "checked" : ""}/> ${t("Match the game's text size")}`;
+        f.prepend(ms);
+        const box = ms.querySelector("input");
+        // (the card's size slider: the game's size fine-tuned while matching, the text's own size otherwise)
+        const card = form.closest(".card");
+        const sizeLabel = () => card?.querySelector(".fsl") && (card.querySelector(".fsl").textContent = a.match_size !== false ? t("Fine-tune") : t("Text size"));
+        box.addEventListener("change", (e) => { a.match_size = e.target.checked; sizeLabel(); drawLayer(); save(); });
+        unmatch = () => {
+          if (a.match_size === false) return;
+          a.match_size = false;
+          box.checked = false;
+          sizeLabel();
+        };
       }
-      range.addEventListener("input", () => { const v = rangeMoved(range, min, max, step); num.value = v; setStyle(key, v); });
+      range.addEventListener("input", () => { unmatch(); const v = rangeMoved(range, min, max, step); num.value = v; setStyle(key, v); });
       num.addEventListener("change", () => {
+        unmatch();
         const v = Math.min(Math.max(Number(num.value) || s[key], min), max);
         num.value = range.value = v;
         setStyle(key, v);
@@ -2918,7 +2929,6 @@ function renderProfile() {
     <p class="muted small">${isBuiltin(p)
       ? t("Built-in profiles get updates for the game automatically. A copy keeps your changes and stays yours.")
       : t("Your changes to read areas, text style and game pages are saved in this profile.")}</p>
-    ${isBuiltin(p) ? `
     <h3>${t("How translations look")}</h3>
     <div class="looks">
       <label class="look-opt"><span class="check" style="color:var(--text)"><input type="radio" name="pf-look" value="above" ${cover ? "" : "checked"}/> ${t("Above the game's text")}</span>
@@ -2926,9 +2936,9 @@ function renderProfile() {
       <label class="check look-sub"><input type="checkbox" id="pf-follow" ${follow ? "checked" : ""} ${cover ? "disabled" : ""}/> ${t("Follow the game's lines up and down")}</label>
       <label class="look-opt"><span class="check" style="color:var(--text)"><input type="radio" name="pf-look" value="cover" ${cover ? "checked" : ""}/> ${t("Over the game's text, on a black box that hides it")}</span>
         <div class="look-stage" data-look="cover"></div></label>
-    </div>` : ""}`;
-  // (built-in profiles only: a profile of your own places each area's translation itself. Kept like
-  // a game page's switch: in the profile, a built-in one too)
+    </div>`;
+  // (every profile, your own too: a copy kept the look it was copied with, and had nowhere to change it. Kept
+  // like a game page's switch: in the profile, a built-in one too)
   f.querySelectorAll('input[name="pf-look"]').forEach((el) => el.addEventListener("change", () => {
     const on = el.value === "cover" && el.checked;
     cfg.profile_opts.more = cfg.profile_opts.more || {};
