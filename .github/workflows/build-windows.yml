@@ -1,0 +1,106 @@
+name: Build Windows Enhanced
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: "2.0.6"
+      VIT_RELEASE: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Apply GTA VI menu and map box fixes
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const p = 'core/pages/gta6.js';
+          let s = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+          const rep = (oldStr, newStr, label) => {
+            if (!s.includes(oldStr)) throw new Error('Patch target not found: ' + label);
+            s = s.replace(oldStr, newStr);
+          };
+          s = s.replace(/^\/\/ pages-version: \d+/m, '// pages-version: 41');
+          rep(
+            'return f.find(pxRect(f, { x: 0.952, y: 0.93, w: 0.04, h: 0.06 }), "circle", { scales: [s * 0.95, s, s * 1.05], step: 1, min: 0.75 });',
+            'return f.find(pxRect(f, { x: 0.945, y: 0.92, w: 0.05, h: 0.075 }), "circle", { scales: [s * 0.92, s * 0.96, s, s * 1.04, s * 1.08], step: 1, min: 0.65 });',
+            'backIcon'
+          );
+          rep('const BAR_DARK = [0, 90];', 'const BAR_DARK = [0, 105];', 'BAR_DARK');
+          rep(
+            'const pink = f.pixels(mid, { step: 2, near: PINK, tol: 45 });\n  const white = f.pixels(mid, { step: 2, bright: [210, 255], spread: [0, 30] });',
+            'const pink = f.pixels(mid, { step: 2, near: PINK, tol: 60 });\n  const white = f.pixels(mid, { step: 2, bright: [195, 255], spread: [0, 40] });',
+            'hubBar colors'
+          );
+          rep(
+            'return pink.count >= 12 && white.count >= 30 && tab ? pink.box : null;',
+            'return pink.count >= 10 && white.count >= 25 && tab ? pink.box : null;',
+            'hubBar threshold'
+          );
+          rep(
+            'const small = s < 0.9;\n  return f.find(pxRect(f, { x: 0, y: 0, w: 0.12, h: 0.16 }), "vilogo", { scales: [s * 0.95, s, s * 1.05], step: small ? 1 : 2, min: small ? 0.5 : 0.6 });',
+            'return f.find(pxRect(f, { x: 0, y: 0, w: 0.13, h: 0.18 }), "vilogo", { scales: [s * 0.92, s * 0.96, s, s * 1.04, s * 1.08], step: 1, min: 0.48 });',
+            'homeLogo'
+          );
+          rep(
+            'const inBox = (r) => Math.abs(r.s - x0) <= 3 && (r.e >= x1 - 3 || r.e - r.s >= (x1 - x0) * 0.6);',
+            'const inBox = (r) => Math.abs(r.s - x0) <= 3 && (r.e >= x1 - 3 || r.e - r.s >= (x1 - x0) * 0.5);',
+            'PR52 inBox'
+          );
+          rep(
+            'if (!solid || solid.r < 7 || solid.r > 60 || Math.abs(solid.r - solid.g) > 10 || solid.b - solid.r < 6 || solid.b - solid.r > 24 || solid.b > 75) return null;',
+            'if (!boxShade(solid)) return null;',
+            'PR52 boxShade call'
+          );
+          rep(
+            'if (!(outside > inside + 25)) return null;',
+            'if (!(Math.abs(outside - inside) > 25)) return null;',
+            'PR52 outside/inside'
+          );
+          rep(
+            'const line = boxLine(f, x0, x1, g.y0);\n  return { x0, y0: line ? Math.min(g.y0, line.y) : g.y0, x1, y1: g.y1 + 1, line };\n}',
+            'let y0 = g.y0;\n  const step = Math.max(2, Math.round(f.h * 0.004)), mw = Math.max(3, Math.round(f.w * 0.004));\n  while (y0 - step >= R.y && g.y0 - (y0 - step) <= f.h * 0.09 && boxShade(f.median({ x: x0 + 3, y: y0 - step, w: mw, h: step }, { step_x: 1, step_y: 1 }))) y0 -= step;\n  const line = boxLine(f, x0, x1, y0);\n  return { x0, y0: line ? Math.min(y0, line.y) : y0, x1, y1: g.y1 + 1, line };\n}\n\nfunction boxShade(c) {\n  return !!c && c.r >= 7 && c.r <= 60 && Math.abs(c.r - c.g) <= 10 && c.b - c.r >= 6 && c.b - c.r <= 24 && c.b <= 75;\n}',
+            'PR52 top scan'
+          );
+          fs.writeFileSync(p, s, 'utf8');
+          console.log('Successfully patched core/pages/gta6.js');
+          EOF
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Set version
+        run: |
+          perl -0pi -e 's/^version = ".*?"/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/^version = ".*?"/version = "$ENV{VERSION}"/m' core/Cargo.toml
+          perl -0pi -e 's/"version": "[^"]*"/"version": "$ENV{VERSION}"/' src-tauri/tauri.conf.json
+
+      - name: Test
+        run: cargo test --target x86_64-pc-windows-msvc
+
+      - name: Build Windows x64
+        working-directory: src-tauri
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package executable
+        run: |
+          mkdir -p out
+          cp target/x86_64-pc-windows-msvc/release/vi-translator.exe out/vi-translator-windows-x64-enhanced.exe
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vi-translator-windows-x64-enhanced
+          path: out/vi-translator-windows-x64-enhanced.exe
+          if-no-files-found: error
